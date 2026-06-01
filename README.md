@@ -14,7 +14,7 @@
 
 <p>
   <a href="https://www.npmjs.com/package/samarthya-bot"><img src="https://img.shields.io/npm/v/samarthya-bot?color=FF9933&style=for-the-badge&logo=npm&logoColor=white&label=NPM" alt="NPM Version"></a>
-  <a href="https://www.npmjs.com/package/samarthya-bot"><img src="https://img.shields.io/npm/dm/samarthya-bot?color=138808&style=for-the-badge&logo=npm&logoColor=white&label=Downloads" alt="NPM Downloads"></a>
+  <a href="https://www.npmjs.com/package/samarthya-bot"><img src="https://img.shields.io/npm/dt/samarthya-bot?color=138808&style=for-the-badge&logo=npm&logoColor=white&label=Downloads" alt="NPM Downloads"></a>
   <a href="https://github.com/mebishnusahu0595/SamarthyaBot/stargazers"><img src="https://img.shields.io/github/stars/mebishnusahu0595/SamarthyaBot?style=for-the-badge&color=FFD600&logo=github" alt="GitHub Stars"></a>
   <a href="https://github.com/mebishnusahu0595/SamarthyaBot/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-138808?style=for-the-badge" alt="MIT License"></a>
 </p>
