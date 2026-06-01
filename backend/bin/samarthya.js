@@ -4,6 +4,24 @@ const path = require('path');
 const fs = require('fs');
 const readline = require('readline');
 
+let platform;
+try {
+    platform = require('../services/system/platform');
+} catch (_) {
+    // Minimal inline fallback so the CLI still works if the module is missing.
+    const isWin = process.platform === 'win32';
+    platform = {
+        isWindows: isWin,
+        killPortCommand: (p) => isWin
+            ? `for /f "tokens=5" %a in ('netstat -ano ^| findstr :${p} ^| findstr LISTENING') do taskkill /PID %a /F`
+            : `lsof -t -i:${p} | xargs kill -9 2>/dev/null || fuser -k ${p}/tcp 2>/dev/null || true`,
+    };
+}
+
+const isWin = process.platform === 'win32';
+// `npm` is a .cmd shim on Windows and must be run through a shell.
+const NPM = isWin ? 'npm.cmd' : 'npm';
+
 const args = process.argv.slice(2);
 const command = args[0];
 const backendDir = path.join(__dirname, '..');
@@ -370,7 +388,10 @@ switch (command) {
             const spin2 = new Spinner('Installing dependencies...');
             spin2.start();
             try {
-                execSync('npm install --production 2>/dev/null', { cwd: backendDir, stdio: 'ignore' });
+                // stdio:'ignore' already silences output — no shell-specific redirection
+                // (`2>/dev/null` is invalid on Windows cmd). `--omit=dev` replaces the
+                // deprecated `--production` flag and works on all platforms.
+                execSync(`${NPM} install --omit=dev`, { cwd: backendDir, stdio: 'ignore', shell: true });
                 spin2.stop('Dependencies installed');
             } catch {
                 spin2.fail('Dependencies install failed (non-critical)');
@@ -409,7 +430,7 @@ switch (command) {
             // Load .env and spawn the server
             try { require('dotenv').config({ path: envPath }); } catch (e) { }
 
-            const gatewayChild = spawn('node', ['server.js'], {
+            const gatewayChild = spawn(process.execPath, ['server.js'], {
                 cwd: backendDir,
                 stdio: 'inherit'
             });
@@ -422,9 +443,8 @@ switch (command) {
             setTimeout(() => {
                 if (envVars['TELEGRAM_BOT_TOKEN'] && envVars['TELEGRAM_BOT_TOKEN'] !== 'dummy') {
                     info('Auto-starting tunnel for Telegram webhook...');
-                    const isWin = process.platform === 'win32';
-                    const tunnelChild = spawn('npm', ['exec', 'localtunnel', '--', '--port', '5000'], {
-                        stdio: 'pipe', shell: isWin
+                    const tunnelChild = spawn(NPM, ['exec', 'localtunnel', '--', '--port', '5000'], {
+                        stdio: 'pipe', shell: true
                     });
                     tunnelChild.stdout.on('data', async (data) => {
                         const output = data.toString();
@@ -651,7 +671,7 @@ switch (command) {
         console.log(`  ${c.dim}Provider: ${c.saffron}${prov}${c.reset} ${c.dim}(${mod})${c.reset}`);
         console.log(`  ${c.dim}Dashboard: ${c.cyan}${c.under}http://localhost:5000${c.reset}\n`);
 
-        const child = spawn('node', ['server.js'], {
+        const child = spawn(process.execPath, ['server.js'], {
             cwd: backendDir,
             stdio: 'inherit'
         });
@@ -698,9 +718,8 @@ switch (command) {
         const spin = new Spinner('Connecting to tunnel service...');
         spin.start();
 
-        const isWin = process.platform === 'win32';
-        const tunnelProcess = spawn('npm', ['exec', 'localtunnel', '--', '--port', '5000'], {
-            stdio: 'pipe', shell: isWin
+        const tunnelProcess = spawn(NPM, ['exec', 'localtunnel', '--', '--port', '5000'], {
+            stdio: 'pipe', shell: true
         });
 
         tunnelProcess.stdout.on('data', async (data) => {
@@ -801,7 +820,7 @@ switch (command) {
 
         setTimeout(() => {
             spin.stop('Restarted');
-            const restartChild = spawn('node', ['server.js'], {
+            const restartChild = spawn(process.execPath, ['server.js'], {
                 cwd: backendDir,
                 stdio: 'inherit'
             });

@@ -5,25 +5,25 @@ module.exports = {
         student: {
             name: '🎓 Student Pack',
             nameHi: '🎓 स्टूडेंट पैक',
-            tools: ['web_search', 'summarize_text', 'note_take', 'calculate', 'reminder_set', 'file_read', 'file_write', 'file_list', 'weather_info', 'run_command', 'capture_desktop_screenshot', 'schedule_background_task', 'simulate_task'],
+            tools: ['web_search', 'summarize_text', 'note_take', 'calculate', 'reminder_set', 'file_read', 'file_write', 'file_list', 'weather_info', 'run_command', 'open_path', 'http_request', 'translate_text', 'currency_convert', 'timezone_now', 'qr_generate', 'base64_tool', 'capture_desktop_screenshot', 'schedule_background_task', 'simulate_task'],
             description: 'Assignment summary, notes, exam reminders, calculations'
         },
         business: {
             name: '🏢 Small Business Pack',
             nameHi: '🏢 बिज़नेस पैक',
-            tools: ['web_search', 'send_email', 'calendar_schedule', 'gst_reminder', 'calculate', 'file_read', 'file_write', 'file_list', 'upi_generate', 'note_take', 'reminder_set', 'weather_info', 'system_info', 'run_command', 'capture_desktop_screenshot', 'schedule_background_task', 'simulate_task'],
+            tools: ['web_search', 'send_email', 'calendar_schedule', 'gst_reminder', 'calculate', 'file_read', 'file_write', 'file_list', 'upi_generate', 'qr_generate', 'currency_convert', 'note_take', 'reminder_set', 'weather_info', 'system_info', 'run_command', 'open_path', 'http_request', 'password_generate', 'url_shorten', 'capture_desktop_screenshot', 'schedule_background_task', 'simulate_task'],
             description: 'GST reminders, email, UPI links, file management'
         },
         developer: {
             name: '👨‍💻 Developer Pack',
             nameHi: '👨‍💻 डेवलपर पैक',
-            tools: ['web_search', 'file_read', 'file_write', 'file_list', 'calculate', 'send_email', 'run_command', 'system_info', 'browser_action', 'ssh_deploy', 'note_take', 'reminder_set', 'capture_desktop_screenshot', 'schedule_background_task', 'simulate_task'],
+            tools: ['web_search', 'file_read', 'file_write', 'file_list', 'calculate', 'send_email', 'run_command', 'devops_execute_stream', 'open_path', 'http_request', 'password_generate', 'hash_text', 'base64_tool', 'url_shorten', 'ip_geolocate', 'crypto_price', 'system_info', 'browser_action', 'ssh_deploy', 'note_take', 'reminder_set', 'capture_desktop_screenshot', 'schedule_background_task', 'simulate_task'],
             description: 'Shell commands, file ops, system info, browser control'
         },
         personal: {
             name: '🏠 Personal Pack',
             nameHi: '🏠 पर्सनल पैक',
-            tools: ['web_search', 'reminder_set', 'note_take', 'calculate', 'weather_info', 'file_read', 'file_write', 'file_list', 'calendar_schedule', 'upi_generate', 'send_email', 'system_info', 'browser_action', 'run_command', 'capture_desktop_screenshot', 'schedule_background_task', 'simulate_task'],
+            tools: ['web_search', 'reminder_set', 'note_take', 'calculate', 'weather_info', 'file_read', 'file_write', 'file_list', 'calendar_schedule', 'upi_generate', 'qr_generate', 'send_email', 'system_info', 'browser_action', 'run_command', 'open_path', 'http_request', 'password_generate', 'translate_text', 'currency_convert', 'crypto_price', 'url_shorten', 'ip_geolocate', 'timezone_now', 'clipboard_copy', 'capture_desktop_screenshot', 'schedule_background_task', 'simulate_task'],
             description: 'Weather, notes, reminders, UPI, email, files'
         }
     },

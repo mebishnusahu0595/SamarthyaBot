@@ -42,14 +42,21 @@ class SandboxService {
         if (!this.enabled) return { allowed: true, reason: 'Sandbox disabled' };
 
         const resolvedPath = path.resolve(filePath);
-        const resolvedWorkspace = path.resolve(this.workspace);
 
-        if (resolvedPath.startsWith(resolvedWorkspace)) {
+        // True containment check: the path must equal the directory or sit
+        // inside it (boundary-aware), so siblings like
+        // `.../SamarthyaBot_Files_evil` do NOT pass a naive startsWith().
+        const isInside = (child, parent) => {
+            const rel = path.relative(parent, child);
+            return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+        };
+
+        if (isInside(resolvedPath, path.resolve(this.workspace))) {
             return { allowed: true, reason: 'Path is within workspace' };
         }
 
-        // Allow /tmp for scratch files
-        if (resolvedPath.startsWith('/tmp') || resolvedPath.startsWith(os.tmpdir())) {
+        // Allow the OS temp directory for scratch files
+        if (isInside(resolvedPath, os.tmpdir())) {
             return { allowed: true, reason: 'Path is in temp directory' };
         }
 

@@ -1,4 +1,5 @@
 const { GoogleGenAI } = require("@google/genai");
+const platform = require("../system/platform");
 
 class LLMService {
     constructor() {
@@ -59,6 +60,13 @@ If a tool FAILS, you MUST use Failure Recovery: analyze the error, adjust parame
 You are intelligent, helpful, and respectful. You understand Indian culture, festivals, and workflows.
 
 CURRENT DATE & TIME (IST): ${currentDateTime}
+
+HOST ENVIRONMENT: ${platform.describe()}
+OS COMMAND RULE: This machine runs **${platform.OS.toUpperCase()}**. When using run_command / devops_execute_stream, ALWAYS use shell commands valid for ${platform.OS}.
+${platform.isWindows
+            ? '  • Windows: use `dir`, `type`, `copy`, `del`, `move`, `where`, PowerShell cmdlets. Do NOT use ls/cat/rm/grep.'
+            : '  • Unix (' + platform.OS + '): use `ls`, `cat`, `cp`, `mv`, `grep`, `find`. Do NOT use Windows-only commands.'}
+  • To open a URL/file/app, prefer the \`open_path\` tool (it auto-picks start/open/xdg-open).
 
 USER PROFILE:
 - Name: ${user.name || 'User'}

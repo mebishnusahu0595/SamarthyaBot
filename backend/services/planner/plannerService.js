@@ -2,6 +2,7 @@ const llmService = require('../llm/llmService');
 const toolRegistry = require('../tools/toolRegistry');
 const securityService = require('../security/securityService');
 const memoryService = require('../memory/memoryService');
+const commandService = require('../agent/commandService');
 const AuditLog = require('../../models/AuditLog');
 
 class PlannerService {
@@ -26,6 +27,22 @@ class PlannerService {
             model: '',
             language: llmService.detectLanguage(userMessage)
         };
+
+        // Step 0: Intercept slash-commands (instant, no LLM call) — works on
+        // every channel (Web / Telegram / Discord) since they all route here.
+        if (commandService.isCommand(userMessage)) {
+            try {
+                const cmd = await commandService.handleCommand(userMessage, user);
+                if (cmd.handled) {
+                    result.response = cmd.response;
+                    result.command = { action: cmd.action || null, value: cmd.actionValue || null };
+                    return result;
+                }
+            } catch (e) {
+                result.response = `⚠️ Command error: ${e.message}`;
+                return result;
+            }
+        }
 
         // Step 1: Security scan on user input
         const inputScan = securityService.scanForSensitiveData(userMessage);

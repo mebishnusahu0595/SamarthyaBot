@@ -70,6 +70,7 @@ exports.handleMessage = async (req, res) => {
         let conversation = await Conversation.findOne({
             userId: user._id,
             source: 'telegram',
+            isActive: { $ne: false },
             updatedAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) }
         }).sort({ updatedAt: -1 });
 
@@ -96,6 +97,13 @@ exports.handleMessage = async (req, res) => {
         }
 
         await telegramService.sendMessage(chatId, replyText);
+
+        // Honour a /new (reset) slash-command: deactivate the current thread so
+        // the next message starts fresh, and skip saving into the old one.
+        if (result.command?.action === 'new_conversation') {
+            if (conversation) { conversation.isActive = false; await conversation.save(); }
+            return;
+        }
 
         // Save conversation
         if (!conversation) {
