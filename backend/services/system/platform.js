@@ -1,9 +1,8 @@
 /**
  * Cross-Platform System Helper for SamarthyaBot
  * ------------------------------------------------------------------
- * Single source of truth for OS-specific behaviour so that every tool
- * (shell exec, file open, browser launch, port kill) works identically
- * on Windows, macOS and Linux.
+ * Single source of truth for OS-specific behaviour, so every tool works the
+ * same on Windows, macOS and Linux.
  *
  * The OS is detected ONCE at load time and cached, so the rest of the
  * codebase never has to re-check `process.platform`.
@@ -21,41 +20,14 @@ const isLinux = !isWindows && !isMac;
 
 const OS = isWindows ? 'windows' : isMac ? 'mac' : 'linux';
 
-/**
- * Returns the shell + flag used to run a raw command string.
- * Mirrors what Node's `exec()` does internally, but lets us pass it to
- * `spawn()` for live streaming.
- */
+/** Shell used for commands. Not $SHELL: fish and others don't accept the syntax the AI writes. */
 function getShell() {
-    if (isWindows) {
-        return { shell: process.env.ComSpec || 'cmd.exe', flag: '/d /s /c', shellSpawn: true };
-    }
-    return { shell: process.env.SHELL || '/bin/sh', flag: '-c', shellSpawn: false };
+    if (isWindows) return process.env.ComSpec || 'cmd.exe';
+    return fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
 }
 
 /**
- * The native command used to open a URL, file or folder with the
- * system default handler.
- *   Windows -> start ""   macOS -> open   Linux -> xdg-open
- */
-function openCommand() {
-    if (isWindows) return 'start ""';
-    if (isMac) return 'open';
-    return 'xdg-open';
-}
-
-/**
- * Build a fully-quoted "open this target" command for the current OS.
- */
-function buildOpenCommand(target) {
-    const safe = String(target).replace(/"/g, '');
-    if (isWindows) return `start "" "${safe}"`;
-    if (isMac) return `open "${safe}"`;
-    return `xdg-open "${safe}"`;
-}
-
-/**
- * Discover an installed Chromium-based browser executable for Puppeteer.
+ * Discover an installed Chromium-based browser executable for browser automation.
  * Checks the common install locations for each OS plus a few env hints.
  * Returns an absolute path or `null` if nothing is found.
  */
@@ -107,27 +79,6 @@ function findBrowser() {
 }
 
 /**
- * Command to find + kill whatever process is listening on a TCP port.
- * Returned string is safe to run through the platform shell.
- */
-function killPortCommand(port) {
-    if (isWindows) {
-        // Find PID via netstat, kill via taskkill
-        return `for /f "tokens=5" %a in ('netstat -ano ^| findstr :${port} ^| findstr LISTENING') do taskkill /PID %a /F`;
-    }
-    // lsof first, fuser as fallback
-    return `lsof -t -i:${port} | xargs kill -9 2>/dev/null || fuser -k ${port}/tcp 2>/dev/null || true`;
-}
-
-/**
- * Command to test whether a port is currently being listened on.
- */
-function checkPortListeningCommand(port) {
-    if (isWindows) return `netstat -ano | findstr :${port} | findstr LISTENING`;
-    return `lsof -i:${port} -t 2>/dev/null`;
-}
-
-/**
  * Human-readable one-liner describing the host, handy for LLM prompts.
  */
 function describe() {
@@ -141,10 +92,6 @@ module.exports = {
     isMac,
     isLinux,
     getShell,
-    openCommand,
-    buildOpenCommand,
     findBrowser,
-    killPortCommand,
-    checkPortListeningCommand,
     describe,
 };

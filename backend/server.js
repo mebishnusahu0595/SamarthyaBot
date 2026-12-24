@@ -1,182 +1,96 @@
-require('dotenv').config();
-const express = require('express');
-const cors = require('cors');
-const helmet = require('helmet');
-const morgan = require('morgan');
+const { HOME, VERSION, WORKSPACE } = require('./config/env'); // first: it loads the settings
+const fs = require('fs');
 const http = require('http');
+const path = require('path');
+const express = require('express');
+const helmet = require('helmet');
 const { Server } = require('socket.io');
-const connectDB = require('./config/db');
+const { connectDB, closeDB } = require('./config/db');
+const { activeProvider } = require('./config/providers');
+const access = require('./services/access/accessService');
+const browser = require('./services/browser/browserService');
+const channels = require('./services/channels');
+const chat = require('./services/chat/chatService');
+const jobs = require('./services/chat/jobService');
+const mcp = require('./services/mcp/mcpService');
+const planner = require('./services/planner/plannerService');
+const tools = require('./services/tools/toolRegistry');
 
-// Import Routes
-const authRoutes = require('./routes/auth');
-const chatRoutes = require('./routes/chat');
-const auditRoutes = require('./routes/audit');
-const toolsRoutes = require('./routes/tools');
-const whatsappRoutes = require('./routes/whatsapp');
-const telegramRoutes = require('./routes/telegram');
-const screenRoutes = require('./routes/screen');
-const fileRoutes = require('./routes/files');
-const platformRoutes = require('./routes/platform');
-const backgroundService = require('./services/background/backgroundService');
-
-// New PicoClaw-inspired services
-const discordService = require('./services/discord/discordService');
-const sandboxService = require('./services/security/sandboxService');
-const heartbeatService = require('./services/heartbeat/heartbeatService');
-const voiceService = require('./services/voice/voiceService');
-const spawnService = require('./services/agent/spawnService');
+const HOST = process.env.HOST || '127.0.0.1';
+const PORT = Number(process.env.PORT) || 5000;
+const STATE_FILE = path.join(HOME, 'server.json'); // lets the command line find the running server
+const PUBLIC = path.join(__dirname, 'public');
 
 const app = express();
 const server = http.createServer(app);
 
-// Socket.IO setup
-const io = new Server(server, {
-    cors: {
-        origin: process.env.CORS_ORIGIN || 'http://localhost:5173',
-        methods: ['GET', 'POST']
-    }
+app.disable('x-powered-by');
+app.use(helmet({ contentSecurityPolicy: { directives: { upgradeInsecureRequests: null } } })); // the dashboard may be used over plain http at home
+app.use('/api', require('./api'));
+app.use(express.static(PUBLIC));
+app.use((req, res) => res.sendFile(path.join(PUBLIC, 'index.html')));
+
+const io = new Server(server, { allowRequest: (req, done) => done(null, !access.isCrossSite(req)) });
+io.use(async (socket, next) => {
+    try {
+        const user = await access.userForRequest(socket.request);
+        if (!user) return next(new Error('Sign in first'));
+        socket.join(String(user._id));
+        next();
+    } catch (e) { next(e); }
 });
+chat.emit = (userId, event, data) => { io.to(String(userId)).emit(event, data); if (event === 'signed_out') io.in(String(userId)).disconnectSockets(); };
 
-// Middleware
-app.use(helmet());
-app.use(cors({ origin: process.env.CORS_ORIGIN || 'http://localhost:5173' }));
-app.use(express.json({ limit: '15mb' }));
-app.use(morgan('dev'));
-
-// Inject io into requests
-app.use((req, res, next) => {
-    req.io = io;
-    next();
-});
-
-const path = require('path');
-
-// Routes
-app.use('/api/auth', authRoutes);
-app.use('/api/chat', chatRoutes);
-app.use('/api/audit', auditRoutes);
-app.use('/api/tools', toolsRoutes);
-app.use('/api/whatsapp', whatsappRoutes);
-app.use('/api/telegram', telegramRoutes);
-app.use('/api/screen', screenRoutes);
-app.use('/api/files', fileRoutes);
-app.use('/api/platform', platformRoutes);
-
-// Serve static frontend UI (SamarthyaBot Dashboard)
-app.use(express.static(path.join(__dirname, 'public')));
-
-// Health check — now includes all service statuses
-app.get('/api/health', (req, res) => {
-    res.json({
-        status: 'ok',
-        name: 'SamarthyaBot Server',
-        version: '2.0.0',
-        uptime: process.uptime(),
-        timestamp: new Date().toISOString(),
-        services: {
-            sandbox: sandboxService.getStatus(),
-            heartbeat: heartbeatService.getStatus(),
-            voice: voiceService.isAvailable(),
-            spawn: spawnService.getStatus()
-        }
-    });
-});
-
-// Socket.IO connection
-io.on('connection', (socket) => {
-    console.log('🔌 Client connected:', socket.id);
-
-    socket.on('join', (userId) => {
-        socket.join(userId);
-        console.log(`👤 User ${userId} joined room`);
-    });
-
-    socket.on('typing', (data) => {
-        socket.to(data.userId).emit('typing', data);
-    });
-
-    socket.on('disconnect', () => {
-        console.log('❌ Client disconnected:', socket.id);
-    });
-});
-
-// SPA Catch-all Middleware for Express 5
-app.use((req, res, next) => {
-    if (req.path.startsWith('/api/')) return next();
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
-});
-
-// Connect DB & Start Server
-const PORT = process.env.PORT || 5000;
-
-connectDB().then(() => {
-    server.listen(PORT, () => {
-        const activeProvider = process.env.ACTIVE_PROVIDER ? process.env.ACTIVE_PROVIDER.toUpperCase() : 'GEMINI';
-        const activeModel = process.env.ACTIVE_MODEL || 'gemini-2.5-flash';
-        const aiString = `🧠 Active AI: ${activeProvider} (${activeModel})`.padEnd(49, ' ');
-
-        const discordStatus = process.env.DISCORD_BOT_TOKEN ? '✅ Active' : '⚪ No Token';
-        const voiceStatus = voiceService.isAvailable() ? '✅ Groq Whisper' : '⚪ Not Configured';
-        const sandboxStatus = sandboxService.enabled ? '✅ Enabled' : '⚠️ Disabled';
-        const heartbeatStatus = heartbeatService.enabled ? `✅ Every ${heartbeatService.intervalMinutes}min` : '⚪ Disabled';
-
-        console.log(`
-╔══════════════════════════════════════════════════════════╗
-║                                                          ║
-║   🇮🇳  SamarthyaBot Server v2.0.0                         ║
-║   Privacy-first Personal AI Operator · Made in India     ║
-║                                                          ║
-║   🌐 Server:    http://localhost:${String(PORT).padEnd(25)}║
-║   📡 Socket:    ws://localhost:${String(PORT).padEnd(26)}║
-║   🔗 Health:    http://localhost:${PORT}/api/health${' '.repeat(8)}║
-║                                                          ║
-║   ── Channels ──────────────────────────────────────     ║
-║   🤖 Telegram:  /api/telegram/webhook                    ║
-║   🟣 Discord:   ${discordStatus.padEnd(39)}║
-║   📱 WhatsApp:  /api/whatsapp/webhook                    ║
-║   👁️  Vision:    /api/screen/analyze                      ║
-║                                                          ║
-║   ── AI Engine ─────────────────────────────────────     ║
-║   ${aiString.padEnd(55)}║
-║   📦 Ollama:    ${(process.env.USE_OLLAMA === 'true' ? '✅ Enabled' : '❌ Disabled').padEnd(39)}║
-║   🎙️  Voice:     ${voiceStatus.padEnd(38)}║
-║                                                          ║
-║   ── Services ──────────────────────────────────────     ║
-║   🔄 Background Engine:  ✅ Active                       ║
-║   🔌 Plugin Engine:      ✅ Active                       ║
-║   🔒 Workspace Sandbox:  ${sandboxStatus.padEnd(31)}║
-║   💓 Heartbeat:          ${heartbeatStatus.padEnd(31)}║
-║   🚀 Sub-Agent Spawn:    ✅ Ready                        ║
-║                                                          ║
-║   🇮🇳 Built with ❤️ in India by Bishnu Sahu                ║
-║                                                          ║
-╚══════════════════════════════════════════════════════════╝
-        `);
-
-        // Start all services
-        backgroundService.start();
-
-        // Start Discord bot (if configured)
-        discordService.start(async (message, userId, channel) => {
-            // Simple handler — route Discord messages through the chat pipeline
-            // This will be connected to your chatController in production
-            const chatController = require('./controllers/chatController');
-            if (chatController.handleExternalMessage) {
-                return chatController.handleExternalMessage(message, userId, channel);
-            }
-            return 'Namaste! Main SamarthyaBot hoon. Chat service starting up... 🚀';
+/** Listens on PORT, or on the next free port when PORT was not chosen by the user. */
+function listen(port = PORT) {
+    return new Promise((resolve, reject) => {
+        server.once('error', (e) => {
+            if (e.code === 'EADDRINUSE' && !process.env.PORT && port < PORT + 10) return resolve(listen(port + 1)); // macOS uses 5000 for AirPlay
+            reject(e.code === 'EADDRINUSE' ? new Error(`Port ${port} is already in use. Set another PORT.`) : e);
         });
+        server.listen(port, HOST, () => { server.removeAllListeners('error'); resolve(port); });
+    });
+}
 
-        // Start Heartbeat periodic tasks
-        heartbeatService.start(async (task, userId, channel) => {
-            console.log(`💓 Heartbeat executing: ${task.substring(0, 50)}`);
-            return null; // Tasks are logged, full pipeline integration comes next
-        });
-    });
-}).catch(err => {
-    console.error('Failed to connect to database:', err);
-    // Start server even without DB for demo
-    server.listen(PORT, () => {
-        console.log(`⚠️  Server running without DB on port ${PORT}`);
-    });
+let closing = false;
+async function shutdown() {
+    if (closing) return process.exit(1);
+    closing = true;
+    console.log('Stopping...');
+    setTimeout(() => process.exit(1), 15000).unref();
+    fs.rmSync(STATE_FILE, { force: true });
+    jobs.stop();
+    channels.stopAll();
+    planner.abortAll();
+    mcp.stopAll();
+    await Promise.all([browser.closeAll(), io.close()]).catch(() => { });
+    await closeDB();
+    process.exit(0);
+}
+
+async function main() {
+    fs.mkdirSync(WORKSPACE, { recursive: true });
+    await connectDB();
+    await tools.ready;
+    await access.owner();
+    const port = await listen();
+    fs.writeFileSync(STATE_FILE, JSON.stringify({ pid: process.pid, port }), { mode: 0o600 });
+
+    const p = activeProvider();
+    const url = `http://localhost:${port}`;
+    console.log(`\nSamarthyaBot v${VERSION}\n   Dashboard:  ${url}\n   AI:         ${p.name} (${p.model})${p.envKey && !p.apiKey && p.id !== 'custom' ? '  no API key, run: samarthya onboard' : ''}\n   Workspace:  ${WORKSPACE}`);
+    if (HOST !== '127.0.0.1') console.log(`   Open to the network on ${HOST}. Other devices sign in with ACCESS_TOKEN from ${path.join(HOME, '.env')}`);
+    console.log('');
+    jobs.start();
+    await Promise.all([channels.startAll(), mcp.load(tools)]);
+}
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+process.on('unhandledRejection', e => console.error('Unhandled:', e));
+
+main().catch(async (e) => {
+    console.error(`${e.message}`);
+    await closeDB();
+    process.exit(1);
 });

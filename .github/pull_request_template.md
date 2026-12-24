@@ -1,28 +1,7 @@
-## 📝 Description
+**What changes, and why?**
 
-Brief description of your changes.
+Fixes #
 
-## 🔗 Related Issue
-
-Fixes #(issue number)
-
-## 🧪 Type of Change
-
-- [ ] 🐛 Bug fix
-- [ ] ✨ New feature
-- [ ] 📖 Documentation
-- [ ] 🔧 Refactor
-- [ ] 🎨 UI/UX improvement
-
-## ✅ Checklist
-
-- [ ] My code follows the project's code style
-- [ ] I have tested my changes locally
-- [ ] I have added comments for complex logic
-- [ ] I have updated documentation if needed
-- [ ] My changes don't break existing functionality
-
-## 📸 Screenshots (if UI changes)
-
-Before | After
---- | ---
+- [ ] `npm test` passes
+- [ ] New texts exist in English and Hindi
+- [ ] After dashboard changes: `npm run build`, and a screenshot here

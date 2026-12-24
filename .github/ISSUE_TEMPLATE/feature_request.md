@@ -1,27 +1,9 @@
 ---
-name: ✨ Feature Request
-about: Suggest a new feature for SamarthyaBot
-title: '[FEATURE] '
+name: Feature request
+about: Something the bot should be able to do
 labels: enhancement
-assignees: mebishnusahu0595
 ---
 
-## ✨ Feature Description
+**What do you want to do, and what stops you today?**
 
-A clear and concise description of the feature you'd like.
-
-## 🤔 Problem It Solves
-
-What problem does this feature solve? Why is it needed?
-
-## 💡 Proposed Solution
-
-How would you implement this? Any design ideas?
-
-## 🔄 Alternatives Considered
-
-Any alternative solutions or features you've considered.
-
-## 📝 Additional Context
-
-Screenshots, mockups, or links to similar features in other projects.
+**How should it work?**

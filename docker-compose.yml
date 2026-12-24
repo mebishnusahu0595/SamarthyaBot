@@ -1,0 +1,28 @@
+# docker compose up -d
+# docker compose exec bot samarthya onboard              choose the AI and enter its key
+# docker compose exec bot samarthya config get ACCESS_TOKEN   to sign in at http://localhost:5000
+services:
+  bot:
+    build: .
+    init: true
+    restart: unless-stopped
+    hostname: samarthyabot # Chromium locks its profile to the host name
+    depends_on: [mongo]
+    environment:
+      MONGO_URI: mongodb://mongo:27017/samarthya
+      TZ: Asia/Kolkata
+    ports:
+      - "127.0.0.1:5000:5000" # change to "5000:5000" to open it to your network
+    volumes:
+      - data:/data
+    shm_size: 512mb
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+  mongo:
+    image: mongo:8
+    restart: unless-stopped
+    volumes:
+      - db:/data/db
+volumes:
+  data:
+  db:

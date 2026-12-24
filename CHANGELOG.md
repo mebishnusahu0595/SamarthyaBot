@@ -1,10 +1,46 @@
-# 📋 Changelog
+# Changelog
 
-All notable changes to SamarthyaBot are documented in this file.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows [Semantic Versioning](https://semver.org/).
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
+## [3.0.0] - 2026-12-24
 
----
+The agent, the server and the dashboard were rewritten. Most features of 2.x depended on retired AI models or were not finished; everything listed in the README now works and is tested.
+
+### Added
+- WhatsApp Business (Cloud API) and Slack (Socket Mode), next to Telegram and Discord, with permission buttons, files, pictures and voice notes
+- Answers from local documents (PDF, Word, Excel, PowerPoint, text) with file and page, by meaning and by exact words
+- Team accounts with the roles admin, member and viewer
+- Docker image and Docker Compose
+- MCP servers as a source of tools
+- Permissions: ask, always or never for each kind of action, on every channel
+- Undo for file changes, and a log of everything the bot did
+- `samarthya doctor`, `model`, `slack`, `whatsapp`, `link`, `email` and `config`
+- Included database: MongoDB no longer has to be installed
+- A complete Hindi version of the dashboard, the commands and the messages, and `/language`
+- Automatic tests on Linux, Windows and macOS
+
+### Changed
+- Native tool calling replaces commands parsed from text. Lookups that do not depend on each other run in parallel
+- Current default models for every provider; `samarthya model` reads the live list
+- The browser is controlled through Playwright and the page's accessibility tree instead of screenshots and CSS selectors
+- New, faster dashboard
+- Telegram uses long polling, so no tunnel is needed
+- The npm package shrank from about 100 MB to about 0.2 MB
+
+### Security
+- **The server was open to everyone who could reach it.** It now listens on this computer only, and remote access needs a token
+- Chat apps answer only accounts linked with a one-time code
+- Requests to the private network, links that lead out of the workspace, and requests from other websites are blocked
+- Memory encryption is now authenticated (AES-256-GCM)
+
+### Removed
+- The Go worker, which was shipped as binaries, and tools that only pretended to work
+- Demo login and passwords
+
+### Upgrading from 2.x
+- Settings move to `~/.samarthya/.env` on the first start
+- `DISCORD_ALLOW_FROM` has no effect any more. Connect each account under Settings > Connected apps
+- Node.js 20.19 or newer is needed
 
 ## [2.3.0] - 2026-06-01
 
@@ -29,7 +65,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - CLI: spawn the server via `process.execPath` and run `npm` through the platform-correct shim
 - Browser automation: broader Chrome/Edge/Brave/Chromium discovery + `--no-sandbox` on Linux
 
----
 
 ## [2.2.0] - 2026-03-05
 
@@ -45,7 +80,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Expanded package description for NPM search discoverability
 - Updated `package.json` with homepage, bugs, funding URLs
 
----
 
 ## [2.1.0] - 2026-03-04
 
@@ -58,7 +92,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Model Selector** — Interactive multi-provider model switching with 9 providers and 20+ models
 - **Boot Sequence Animation** — Professional startup with step-by-step status indicators
 
----
 
 ## [2.0.0] - 2026-03-03
 
@@ -79,7 +112,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Complete React dashboard redesign with dark theme and glassmorphism
 - ReAct autonomous planner with multi-step reasoning
 
----
 
 ## [1.1.4] - 2026-02-28
 
@@ -89,7 +121,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 - Moved God Mode UI into frontend Capabilities module
 
----
 
 ## [1.0.0] - 2026-02-25
 
@@ -104,7 +135,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Express REST API + Socket.IO realtime
 - React web dashboard
 
----
 
 [2.2.0]: https://github.com/mebishnusahu0595/SamarthyaBot/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/mebishnusahu0595/SamarthyaBot/compare/v2.0.0...v2.1.0

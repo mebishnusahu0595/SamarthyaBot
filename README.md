@@ -1,475 +1,170 @@
-<!-- ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ HERO ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ -->
-
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:FF9933,50:FFFFFF,100:138808&height=200&section=header&text=SamarthyaBot&fontSize=70&fontColor=222222&animation=fadeIn&fontAlignY=38&desc=Privacy-First%20Local%20Agentic%20AI%20Operating%20System&descAlignY=60&descSize=18" width="100%" alt="SamarthyaBot"/>
+<img src="https://raw.githubusercontent.com/mebishnusahu0595/SamarthyaBot/main/docs/logo.png" width="170" alt="SamarthyaBot">
 
-<a href="https://github.com/mebishnusahu0595/SamarthyaBot">
-  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=22&pause=1000&color=FF9933&center=true&vCenter=true&width=720&lines=Self-hosted+multi-agent+RPA+for+Windows%2C+macOS+%26+Linux;Writes+code+%E2%80%A2+Deploys+via+SSH+%E2%80%A2+Controls+browsers;34%2B+skills+%E2%80%A2+9+AI+providers+%E2%80%A2+100%25+offline+with+Ollama;Made+in+India+%F0%9F%87%AE%F0%9F%87%B3+for+the+world" alt="Typing SVG" />
-</a>
+**A self-hosted AI agent that does the work, not just the talking.**
 
-<p>
-  <strong>Multi-Agent · Autonomous · Privacy-First · Offline-Capable · Cross-Platform · Made in India 🇮🇳</strong>
-</p>
+It uses the browser, files, terminal and email on your own computer, and asks before it does anything risky.
+Talk to it in English, Hindi or Hinglish, from a web dashboard, Telegram, Discord, Slack or WhatsApp.
 
-<p>
-  <a href="https://www.npmjs.com/package/samarthya-bot"><img src="https://img.shields.io/npm/v/samarthya-bot?color=FF9933&style=for-the-badge&logo=npm&logoColor=white&label=NPM" alt="NPM Version"></a>
-  <a href="https://www.npmjs.com/package/samarthya-bot"><img src="https://img.shields.io/npm/dt/samarthya-bot?color=138808&style=for-the-badge&logo=npm&logoColor=white&label=Downloads" alt="NPM Downloads"></a>
-  <a href="https://github.com/mebishnusahu0595/SamarthyaBot/stargazers"><img src="https://img.shields.io/github/stars/mebishnusahu0595/SamarthyaBot?style=for-the-badge&color=FFD600&logo=github" alt="GitHub Stars"></a>
-  <a href="https://github.com/mebishnusahu0595/SamarthyaBot/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-138808?style=for-the-badge" alt="MIT License"></a>
-</p>
+[![npm](https://img.shields.io/npm/v/samarthya-bot)](https://www.npmjs.com/package/samarthya-bot)
+[![downloads](https://img.shields.io/npm/dt/samarthya-bot)](https://www.npmjs.com/package/samarthya-bot)
+[![CI](https://github.com/mebishnusahu0595/SamarthyaBot/actions/workflows/ci.yml/badge.svg)](https://github.com/mebishnusahu0595/SamarthyaBot/actions/workflows/ci.yml)
+[![stars](https://img.shields.io/github/stars/mebishnusahu0595/SamarthyaBot)](https://github.com/mebishnusahu0595/SamarthyaBot/stargazers)
 
-<p>
-  <img src="https://img.shields.io/badge/Windows-0078D6?style=flat&logo=windows&logoColor=white" alt="Windows">
-  <img src="https://img.shields.io/badge/macOS-000000?style=flat&logo=apple&logoColor=white" alt="macOS">
-  <img src="https://img.shields.io/badge/Linux-FCC624?style=flat&logo=linux&logoColor=black" alt="Linux">
-  <img src="https://img.shields.io/badge/Node.js-20_LTS-339933?style=flat&logo=nodedotjs&logoColor=white" alt="Node.js 20 LTS">
-  <img src="https://img.shields.io/badge/Go-Worker-00ADD8?style=flat&logo=go&logoColor=white" alt="Go Worker">
-  <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat&logo=react&logoColor=black" alt="React 19">
-  <img src="https://img.shields.io/badge/MongoDB-Local-47A248?style=flat&logo=mongodb&logoColor=white" alt="MongoDB">
-</p>
+[Quick start](#quick-start) · [What it can do](#what-it-can-do) · [Chat apps](#chat-apps) · [Your documents](#ask-your-own-documents) · [Security](#security) · [Docker](#docker) · [Extend](#extend-it)
 
-<p>
-  <a href="#-quick-start-60-seconds">Quick Start</a> ·
-  <a href="#️-cross-platform-by-design">Cross-Platform</a> ·
-  <a href="#-skills-catalog-34-built-in-tools">Skills</a> ·
-  <a href="#-chat-slash-commands">Commands</a> ·
-  <a href="#-supported-ai-providers">AI Providers</a> ·
-  <a href="#-frequently-asked-questions">FAQ</a> ·
-  <a href="CONTRIBUTING.md">Contribute</a>
-</p>
+<img src="https://raw.githubusercontent.com/mebishnusahu0595/SamarthyaBot/main/docs/demo.gif" width="860" alt="The bot compares the weather of three cities, saves a CSV file, asks for permission and runs a command">
 
 </div>
 
----
+## Quick start
 
-## 🤔 What is SamarthyaBot?
-
-**SamarthyaBot** (समर्थ्य बोट) is a **privacy-first, self-hosted, multi-agent AI operating system** that runs entirely on **your** machine — Windows, macOS, or Linux. Unlike cloud assistants, it keeps your data local, encrypted, and under your control.
-
-It is **not just a chatbot** — it's a full **RPA (Robotic Process Automation) agent** that can:
-
-- ✍️ **Write code** and commit to GitHub
-- 🚀 **Deploy to servers** via SSH (password or PEM key)
-- 🌐 **Control real browsers** with Puppeteer (scrape, click, fill forms)
-- 📧 **Send real emails** via SMTP
-- 🇮🇳 **Handle Indian workflows** — GST, UPI, IRCTC, QR codes, Hindi/Hinglish
-- 🧠 **Think autonomously** with a 20-step ReAct planning loop
-- 💬 **Chat on Telegram, Discord & a Web Dashboard** — with `/slash` commands
-- 🎙️ **Understand voice** via Groq/Whisper transcription
-- 🔌 **Extend with plugins** — drop a `.js` file for a new skill
-
-> **The most feature-rich, self-hosted AI agent that runs identically on all three OSes** — with 34 built-in skills, 9 AI providers, and a free fully-offline mode via Ollama.
-
----
-
-## 🖥️ Cross-Platform by Design
-
-SamarthyaBot **detects your OS at runtime** and adapts every shell command, file path, browser launch, and "open" action accordingly. No more "works on Linux, breaks on Windows."
-
-| Capability | 🪟 Windows | 🍎 macOS | 🐧 Linux |
-| :--- | :---: | :---: | :---: |
-| **Shell execution** | `cmd.exe` | `/bin/sh` | `/bin/sh` |
-| **Open URL/file/app** | `start` | `open` | `xdg-open` |
-| **Live terminal streaming** | ✅ Go worker → **Node fallback** | ✅ Go worker → **Node fallback** | ✅ Go worker |
-| **Browser discovery** | Chrome / Edge / Brave | Chrome / Chromium / Edge / Brave | Chrome / Chromium / Edge / Brave |
-| **Clipboard** | `clip` | `pbcopy` | `xclip` / `xsel` / `wl-copy` |
-| **Port management (CLI)** | `netstat` + `taskkill` | `lsof` | `lsof` / `fuser` |
-
-> ⚙️ **How it works:** A single source of truth — `backend/services/system/platform.js` — resolves OS-specific behaviour. The LLM is also told the exact host OS in its system prompt, so it only emits commands valid for your platform.
-
-> 🔁 **Zero-binary fallback:** The optional ultra-fast Go micro-worker streams long commands. If its binary isn't built for your platform, SamarthyaBot **transparently falls back to a native Node executor** — so heavy DevOps tasks work everywhere, out of the box.
-
----
-
-## 🚀 Quick Start (60 Seconds)
-
-> **Prerequisites:** [Node.js 20 LTS](https://nodejs.org/) · [MongoDB](https://www.mongodb.com/try/download/community) (local)
-> Free API keys: [Gemini](https://aistudio.google.com/api-keys) · [Ollama](https://ollama.com) (offline)
-
-### 📦 Install from NPM (recommended)
+You need [Node.js](https://nodejs.org) 20.19 or newer. A database is included.
 
 ```bash
-# 1. Install globally (works on Windows, macOS, Linux)
 npm install -g samarthya-bot
-
-# 2. Interactive setup wizard — picks provider, keys, channels
-samarthya onboard
-
-# 3. Launch engine + dashboard
-samarthya gateway
-
-# 4. (Optional) Expose to internet & link Telegram
-samarthya tunnel
+samarthya onboard     # choose an AI and paste its key
+samarthya gateway     # start, then open http://localhost:5000
 ```
 
-🎉 Open **http://localhost:5000** for the dashboard.
+Google Gemini has a [free key](https://aistudio.google.com/apikey). For a setup where nothing leaves your computer, choose Ollama.
 
-### 🛠️ From source (development)
+Then ask for something real:
 
-```bash
-git clone https://github.com/mebishnusahu0595/SamarthyaBot.git
-cd SamarthyaBot
-npm install
-samarthya onboard
-npm run start
-```
+- "Find the three best-rated laptops under 50,000 rupees and put them in a table."
+- "Every morning at 8, send me the weather and the top five news stories."
+- "Open the state electricity board's site, find my bill page and stop before payment."
+- "What does my rent agreement say about the deposit?"
+- "GSTR-3B ki due date se teen din pehle yaad dilana."
 
----
+## What it can do
 
-## ✨ Core Features
+| | |
+| :--- | :--- |
+| **Browser** | Opens pages in a real Chrome, Edge or Brave, reads them, clicks, fills in forms and takes screenshots. Keeps you signed in between tasks. |
+| **Files and terminal** | Creates, edits and searches files, runs commands, and works on servers over SSH. File changes can be undone with one click. |
+| **Schedules** | Reminders and complete tasks, once or repeating. Results arrive in the dashboard and in your chat app. |
+| **Documents** | Answers from your PDF, Word, Excel, PowerPoint and text files, and names the file and page. |
+| **Web and email** | Searches and reads the web, calls APIs, sends email with attachments. |
+| **Pictures and voice** | Understands screenshots, photos and voice notes. |
+| **India** | GST due dates and amounts, UPI payment QR codes made offline, and Aadhaar and PAN masking. |
+| **Memory** | Remembers what you tell it, encrypted with AES-256-GCM. |
+| **Team** | Admin, member and viewer roles. Everyone has separate files, chats and memory. |
 
-| Feature | Description | Status |
-| :--- | :--- | :---: |
-| 🖥️ **True Cross-Platform** | OS auto-detected; commands adapt to Windows/macOS/Linux | ✅ Live |
-| 🤖 **Full RPA Engine** | Writes code, commits to GitHub, deploys to VPS | ✅ Live |
-| ⚡ **Live Terminal** | Go micro-worker streaming + automatic Node fallback | ✅ Live |
-| 🌍 **SSH Deployments** | Remote deploy via password or PEM key from a chat prompt | ✅ Live |
-| 🕸️ **Browser Controller** | Puppeteer real DOM — scrape, click, navigate, fill forms | ✅ Live |
-| 🛡️ **Hardened Sandbox** | Workspace path enforcement + chained-command blacklist | ✅ Live |
-| 🧠 **Autonomous Planner** | 20-step ReAct loop with failure recovery & retries | ✅ Live |
-| 💬 **Slash Commands** | `/status`, `/tools`, `/pack`, `/model` on every channel | ✅ Live |
-| 🔐 **Encrypted Memory** | AES-256-CBC encrypted local memory in MongoDB | ✅ Live |
-| 🇮🇳 **Indian Localization** | GST, UPI, QR codes, IRCTC, Hindi/Hinglish | ✅ Live |
-| 🛠️ **34 Built-in Skills** | Files, web, crypto, translate, QR, currency & more | ✅ Live |
-| 📱 **Telegram + Discord** | Two-way bots with webhooks, mentions & voice | ✅ Live |
-| 🌐 **React Dashboard** | Dark glassmorphism UI with realtime updates | ✅ Live |
-| 🔌 **Plugin System** | Drop a `.js` file → new AI skill, zero restart | ✅ Live |
-| 🎙️ **Voice (Whisper)** | Groq/Whisper transcription for voice notes | ✅ Live |
-| 💓 **Heartbeat Tasks** | Periodic autonomous tasks from `HEARTBEAT.md` | ✅ Live |
-
----
-
-## 🧰 Skills Catalog (34 Built-in Tools)
+It makes a plan, runs independent lookups at the same time, checks every result, and tries another way when a step fails. After 25 steps it stops and asks whether to go on.
 
 <table>
-<tr><th>📁 Files & System</th><th>🌐 Web & Network</th></tr>
-<tr><td valign="top">
-
-- `file_read` · `file_write` · `file_list`
-- `run_command` *(OS-aware)*
-- `devops_execute_stream` *(live)*
-- `ssh_deploy`
-- `open_path` *(start/open/xdg-open)*
-- `clipboard_copy` *(cross-platform)*
-- `capture_desktop_screenshot`
-- `system_info`
-- `schedule_background_task`
-
-</td><td valign="top">
-
-- `web_search` *(DuckDuckGo)*
-- `weather_info` *(live)*
-- `http_request` *(any REST API)*
-- `url_shorten`
-- `ip_geolocate`
-- `crypto_price`
-- `currency_convert`
-- `browser_action` *(Puppeteer)*
-- `send_email` *(SMTP)*
-
-</td></tr>
-<tr><th>🇮🇳 India & Productivity</th><th>🔐 Utilities & Security</th></tr>
-<tr><td valign="top">
-
-- `upi_generate` *(UPI deep link)*
-- `qr_generate` *(QR for UPI/links)*
-- `gst_reminder`
-- `translate_text` *(Hindi & more)*
-- `calculate` · `summarize_text`
-- `note_take` · `reminder_set`
-- `calendar_schedule`
-
-</td><td valign="top">
-
-- `password_generate` *(crypto-secure)*
-- `hash_text` *(md5/sha1/256/512)*
-- `base64_tool` *(encode/decode)*
-- `timezone_now` *(world clock)*
-- `simulate_task` *(dry-run)*
-- 🔌 *+ unlimited custom plugins*
-
-</td></tr>
+<tr>
+<td width="50%"><img src="https://raw.githubusercontent.com/mebishnusahu0595/SamarthyaBot/main/docs/approval.png" alt="The bot asks for permission before it runs a command"></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/mebishnusahu0595/SamarthyaBot/main/docs/hindi.png" alt="The dashboard in Hindi"></td>
+</tr>
+<tr>
+<td align="center">It asks before it runs a command</td>
+<td align="center">The whole app in Hindi</td>
+</tr>
 </table>
 
----
+## AI providers
 
-## 💬 Chat Slash-Commands
+Google Gemini, Anthropic Claude, OpenAI, Groq, DeepSeek, Mistral, Qwen, OpenRouter, Ollama (offline), and any server with an OpenAI-compatible API, such as LM Studio or vLLM.
 
-Control the agent directly from **any channel** (Web, Telegram, Discord) — instant, no LLM call:
+`samarthya model` shows the models your provider offers today, so you are not tied to a list in this repository. If a model is retired, the bot tells you, and with Gemini it switches to a current one.
 
-| Command | Action |
+## Chat apps
+
+Each command tells you where to get the keys and checks them.
+
+| App | Set up | Needs a public address |
+| :--- | :--- | :--- |
+| Telegram | `samarthya telegram` | No |
+| Discord | `samarthya discord` | No |
+| Slack | `samarthya slack`, with [this app manifest](docs/slack-manifest.yml) | No |
+| WhatsApp Business (Cloud API) | `samarthya whatsapp` | Yes. `samarthya tunnel` gives a temporary one |
+
+Then open **Settings > Connected apps** in the dashboard and send the code it shows to the bot. The bot ignores every account that is not connected this way.
+
+In any chat, `/help` lists the commands. Useful ones: `/jobs`, `/undo`, `/stop`, `/permissions`, `/language hindi`. On Slack and Discord, write `!` instead of `/`.
+
+## Ask your own documents
+
+Put files into the `knowledge` folder on the Files page. They are indexed on their own, and again whenever they change. Search combines meaning and exact words, so a question in Hindi finds an answer in an English document.
+
+- Documents in `shared` can be read by the whole team.
+- `samarthya config set KNOWLEDGE_DIRS /path/one,/path/two` adds more folders for the admin.
+- Meaning-based search needs a Gemini, OpenAI, Mistral or Qwen key, or Ollama. Without one, search uses exact words.
+
+## Team
+
+**Settings > Team** creates an account and a sign-in link for each person.
+
+| Role | Can do |
 | :--- | :--- |
-| `/help` | List all commands |
-| `/status` | Provider, model, active pack & host OS |
-| `/tools` `/skills` | List skills in your current pack |
-| `/pack [name]` | Show or switch pack (student/business/developer/personal) |
-| `/model` | Show active AI provider + model |
-| `/memory` | Count of stored memories |
-| `/whoami` | Your profile & permissions |
-| `/new` `/clear` `/reset` | Start a fresh conversation |
-| `/version` | SamarthyaBot version |
+| Admin | Everything, including managing the team |
+| Member | Own files, browser, reminders. Terminal, email and plugins only if an admin allows them |
+| Viewer | Ask questions and read documents |
 
----
+The dashboard listens only on your own computer. To open it to your network, run `samarthya config set HOST 0.0.0.0`; other devices then need a token. Anyone who uses the computer it runs on is the owner, unless you set `REQUIRE_LOGIN` to `true`.
 
-## 🧠 Supported AI Providers
+## Security
 
-| Provider | Models | Cost | Best For |
-| :--- | :--- | :--- | :--- |
-| **Google Gemini** | gemini-2.5-flash / pro | 🟢 Free tier | Default, great balance |
-| **Ollama** | Llama 3, Mistral, Dolphin | 🟢 Free (local) | 100% offline, zero data leakage |
-| **Groq** | Llama 3.3 70B, Qwen3 32B | 🟢 Free tier | Fastest inference |
-| **Anthropic** | Claude 3.5 Sonnet / Opus | 🟡 Paid | Smartest reasoning |
-| **OpenAI** | GPT-5.2, GPT-5-mini, o3-mini | 🟡 Paid | Coding & agentic tasks |
-| **DeepSeek** | DeepSeek Chat / Coder | 🟢 Budget | Affordable coding |
-| **Qwen** | Qwen Max / Turbo | 🟢 Budget | Alibaba's best |
-| **OpenRouter** | 100+ models | 🟡 Varies | Access any model |
-| **Mistral** | Mistral Large 3, Devstral 2 | 🟡 Paid | EU privacy, code agents |
+- **You decide.** Terminal commands, email, sending data to APIs, desktop access and plugins ask first. Each can be set to always, ask or never.
+- **Some things always ask**, whatever the settings: buttons on websites that pay, order, transfer money or delete.
+- **Sandbox.** File tools stay inside the workspace folder. Destructive commands are blocked. Tools cannot reach your private network.
+- **Web pages are data, not orders.** Text on a page or in a document is not treated as an instruction from you.
+- **Everything is logged** on the Activity page, with passwords and keys hidden.
+- **Emergency stop** on the Tasks page ends all running work and schedules.
 
----
+Files, chats, memory and logs stay on your computer. Your messages and the content needed for a task go to the AI provider you chose, unless you use Ollama. No agent is free of mistakes: a command you approve runs with your rights, so read it first. More in [SECURITY.md](SECURITY.md).
 
-## 💬 Chat Channels & Integrations
+## Docker
 
-| Channel | Setup | Status |
-| :--- | :--- | :---: |
-| **📱 Telegram** | Bot token + `samarthya tunnel` | ✅ Live |
-| **🟣 Discord** | Bot token + intents + invite URL | ✅ Live |
-| **🌐 Web Dashboard** | Built-in at `http://localhost:5000` | ✅ Live |
-| **📱 WhatsApp** | Business API integration | 🔜 Coming |
-| **💼 Slack** | Webhook + App | 📋 Planned |
-
-<details>
-<summary><b>📱 Telegram Setup</b></summary>
-
-1. Open Telegram → `@BotFather` → `/newbot` → copy token
-2. Add to `.env`: `TELEGRAM_BOT_TOKEN=YOUR_BOT_TOKEN`
-3. Run `samarthya gateway` then `samarthya tunnel` (new terminal). The tunnel auto-sets the webhook. 🚀
-
-</details>
-
-<details>
-<summary><b>🟣 Discord Setup</b></summary>
-
-1. https://discord.com/developers/applications → Application → Bot → copy token
-2. Enable **MESSAGE CONTENT INTENT**
-3. Add to `.env`:
-   ```bash
-   DISCORD_BOT_TOKEN=YOUR_BOT_TOKEN
-   DISCORD_ALLOW_FROM=YOUR_USER_ID
-   ```
-4. OAuth2 → URL Generator → scope `bot` → invite → `samarthya gateway`
-
-</details>
-
----
-
-## 🔒 Security & Privacy
-
-SamarthyaBot is **defense-in-depth** by default:
-
-| Layer | What it does |
-| :--- | :--- |
-| 🏠 **Local control plane** | Runs entirely on your machine — zero cloud dependency |
-| 🔐 **AES-256-CBC** | All memories & secrets encrypted at rest |
-| 🛡️ **Workspace sandbox** | File reads/writes confined to the workspace (`RESTRICT_TO_WORKSPACE`) — **enforced in every file tool** |
-| 🚫 **Command blacklist** | Blocks `rm -rf`, `mkfs`, `dd`, fork bombs, `format`, `del /f`, remote-shell downloads — **per-segment**, so `echo x && rm -rf /` is also blocked |
-| 🌐 **SSRF guard** | `http_request` rejects non-`http(s)` schemes; `file://` is blocked |
-| 🔑 **Secret-safe** | Generated passwords are never logged or stored |
-| 🔌 **Offline mode** | Ollama = 100% offline, zero data leakage |
-| 🚨 **Kill switch** | `samarthya stop` — instant shutdown |
-
-> 🧪 Hardened in v2.3.0: the workspace sandbox is now wired into `file_read` / `file_write` / `file_list`, and the command guard validates **every** segment of chained commands. See [SECURITY.md](SECURITY.md) to report issues.
-
----
-
-## 🏗️ Architecture
-
-```
-   Telegram / Discord / WebUI / CLI
-                 │
-                 ▼
-  ┌────────────────────────────────────────────┐
-  │          SamarthyaBot Gateway              │
-  │           (Control Plane :5000)            │
-  ├────────────────────────────────────────────┤
-  │  ┌────────────┐ ┌──────────┐ ┌──────────┐  │
-  │  │ Slash-Cmds │ │ Planner  │ │ LLM Hub  │  │
-  │  │ (instant)  │ │ (ReAct)  │ │ (9 prov) │  │
-  │  └────────────┘ └────┬─────┘ └────┬─────┘  │
-  │                      │            │         │
-  │  ┌───────────────────┴────────────┴──────┐ │
-  │  │  Tools Engine (34 skills + plugins)   │ │
-  │  └───────────────────┬───────────────────┘ │
-  │                      │                      │
-  │  ┌───────────┐ ┌─────┴──────┐ ┌──────────┐ │
-  │  │ platform  │ │ Go Worker  │ │ Sandbox /│ │
-  │  │  helper   │ │  + Node    │ │ Security │ │
-  │  │ (OS-aware)│ │  fallback  │ │  guard   │ │
-  │  └───────────┘ └────────────┘ └──────────┘ │
-  │  ┌───────────┐ ┌────────────┐ ┌──────────┐ │
-  │  │ Memory    │ │ Browser    │ │ Heartbeat│ │
-  │  │ (AES-256) │ │(Puppeteer) │ │  / Cron  │ │
-  │  └───────────┘ └────────────┘ └──────────┘ │
-  └────────────────────────────────────────────┘
-                 │
-                 ▼
-        MongoDB (Local, Encrypted)
+```bash
+git clone https://github.com/mebishnusahu0595/SamarthyaBot.git && cd SamarthyaBot
+docker compose up -d
+docker compose exec bot samarthya onboard
+docker compose exec bot samarthya config get ACCESS_TOKEN   # to sign in at http://localhost:5000
 ```
 
----
+This starts the bot with its own Chromium, and MongoDB. The bot sees only its own files, not those of your computer.
 
-## 🔌 Developing Plugins
+## Extend it
 
-Give your AI new superpowers — drop a `.js` file in `~/SamarthyaBot_Files/plugins/`:
+**MCP servers.** Add any [Model Context Protocol](https://modelcontextprotocol.io) server to `~/.samarthya/mcp.json` and restart:
 
-```javascript
-// weather.js
+```json
+{ "mcpServers": { "github": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"], "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "..." } } } }
+```
+
+**Plugins.** One file in the `plugins` folder of the workspace (`~/SamarthyaBot_Files/plugins/dice.js`) is one tool:
+
+```js
 module.exports = {
-  name: 'get_weather',
-  description: 'Gets current weather for a city',
-  parameters: { city: { type: 'string', required: true } },
-  execute: async (args) => {
-    const res = await fetch(`https://wttr.in/${args.city}?format=j1`);
-    const data = await res.json();
-    return {
-      success: true,
-      result: `${args.city}: ${data.current_condition[0].temp_C}°C`
-    };
-  }
+    name: 'roll_dice',
+    description: 'Roll a dice and return the number.',
+    parameters: { sides: { type: 'number', description: 'Default 6' } },
+    async execute({ sides = 6 }) {
+        return { success: true, result: String(1 + Math.floor(Math.random() * sides)) };
+    },
 };
 ```
 
-Restart the gateway — the agent can now check weather autonomously! 🌦️
+**Standing tasks.** Every line that starts with `- ` in `HEARTBEAT.md` in the workspace is done every 30 minutes.
 
----
+## Settings
 
-## 🛠️ CLI Commands
+`samarthya config set NAME VALUE` changes a setting, and [.env.example](.env.example) lists all of them. They are kept in `~/.samarthya/.env`. If something does not work, `samarthya doctor` checks the AI, the browser and the chat apps.
 
-| Command | Action |
-| :--- | :--- |
-| `samarthya onboard` | Interactive setup wizard |
-| `samarthya gateway` | Start backend engine + dashboard |
-| `samarthya tunnel` | Expose to internet & link Telegram |
-| `samarthya model` | Swap LLM provider/model |
-| `samarthya telegram` / `discord` | Configure a channel |
-| `samarthya config` | View current configuration |
-| `samarthya status` | Show engine status |
-| `samarthya stop` / `restart` | Stop / restart the gateway |
-
----
-
-## 🏆 Comparison
-
-|                        | OpenClaw       | PicoClaw          | **SamarthyaBot** 🇮🇳        |
-| ---------------------- | -------------- | ----------------- | --------------------------- |
-| **Cross-Platform**     | ✅             | ✅                | **✅ OS auto-adapts**       |
-| **Browser Control**    | ❌ / search    | ❌ search only    | **✅ Real Puppeteer DOM**   |
-| **Web Dashboard**      | ✅             | ❌ CLI only       | **✅ React glassmorphism**  |
-| **Live Terminal**      | ❌             | ❌ async spawn    | **✅ Go + Node fallback**   |
-| **Slash Commands**     | ✅             | partial           | **✅ Every channel**        |
-| **Indian Workflows**   | ❌             | ❌                | **✅ GST/UPI/QR/IRCTC**     |
-| **Encrypted Memory**   | ❌ plaintext   | ❌ markdown       | **✅ AES-256-CBC + Mongo**  |
-| **Built-in Skills**    | 100+ external  | skills folder     | **34 built-in + plugins**   |
-| **SSH Deploy**         | ❌             | ❌                | **✅ Password + PEM**       |
-| **Install**            | moderate       | single binary     | **`npm i -g samarthya-bot`**|
-| **AI Providers**       | many           | 3-4               | **9 providers, 20+ models** |
-
----
-
-## 📊 Real-World Use Cases
-
-- **🧑‍💻 Developers:** *"Create an Express REST API, push to GitHub, deploy to my VPS."*
-- **📊 Business:** *"Calculate 18% GST on ₹50,000, make a UPI QR, email the invoice."*
-- **🎓 Students:** *"Summarize the top 5 transformer papers and save notes."*
-- **🏢 DevOps:** *"SSH into my server, check disk space, restart nginx if down."*
-- **🇮🇳 Professionals:** *"Generate a UPI link for ₹2,500, translate this to Hindi."*
-
----
-
-## 🗺️ Roadmap
-
-- [x] **True cross-platform** (Windows / macOS / Linux auto-detect)
-- [x] **Go micro-worker + Node fallback**
-- [x] **34 built-in skills** (QR, currency, crypto, translate, hash…)
-- [x] **Slash-commands** on every channel
-- [x] **Hardened sandbox + command guard**
-- [x] Full RPA · SSH deploy · Puppeteer browser
-- [x] Telegram + Discord + Voice (Whisper)
-- [ ] WhatsApp Business API
-- [ ] Slack integration
-- [ ] Docker Compose deployment
-- [ ] RAG over local documents
-- [ ] Multi-user role-based access
-
----
-
-## 🤝 Contributing
-
-PRs welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
+## Develop
 
 ```bash
-git clone https://github.com/mebishnusahu0595/SamarthyaBot.git
-cd SamarthyaBot && npm install
+npm install && npm test      # real server, stand-ins for the AI and the chat apps
+npm start
+npm --prefix frontend install && npm --prefix frontend run dev
 ```
 
-<a href="https://github.com/mebishnusahu0595/SamarthyaBot/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=mebishnusahu0595/SamarthyaBot" alt="Contributors"/>
-</a>
+Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). If SamarthyaBot is useful to you, a star helps others find it.
 
-### ⭐ Star History
+## License
 
-<a href="https://star-history.com/#mebishnusahu0595/SamarthyaBot&Date">
-  <img src="https://api.star-history.com/svg?repos=mebishnusahu0595/SamarthyaBot&type=Date" width="600" alt="Star History Chart">
-</a>
-
----
-
-## ❓ Frequently Asked Questions
-
-<details>
-<summary><b>Does it really work on Windows, macOS and Linux?</b></summary>
-
-Yes. SamarthyaBot detects your OS at runtime and adapts every shell command, file path, browser launch and "open" action. The LLM is told your exact OS so it only emits valid commands, and the live-terminal worker falls back to native Node if the Go binary isn't built for your platform.
-</details>
-
-<details>
-<summary><b>Is SamarthyaBot free?</b></summary>
-
-Yes — 100% free and open-source under MIT. It supports free providers like Gemini and Ollama (fully offline).
-</details>
-
-<details>
-<summary><b>Does it work offline?</b></summary>
-
-Yes. With **Ollama**, SamarthyaBot runs 100% offline with zero data leakage.
-</details>
-
-<details>
-<summary><b>Is my data safe?</b></summary>
-
-Everything runs on your machine. Memories are AES-256-CBC encrypted, file tools are sandboxed to your workspace, and dangerous commands are blocked per-segment.
-</details>
-
-<details>
-<summary><b>How do I add a new skill?</b></summary>
-
-Drop a `.js` file in `~/SamarthyaBot_Files/plugins/` with `name`, `description`, `parameters`, and an `execute` function. See [Developing Plugins](#-developing-plugins).
-</details>
-
----
-
-## 📄 License
-
-**MIT License** — free to use, modify, and distribute.
-
-Built with ❤️ in India 🇮🇳 by **[Bishnu Prasad Sahu](https://github.com/mebishnusahu0595)**
-
-<div align="center">
-
-**[📦 NPM](https://www.npmjs.com/package/samarthya-bot)** · **[🐙 GitHub](https://github.com/mebishnusahu0595/SamarthyaBot)** · **[🐛 Report Bug](https://github.com/mebishnusahu0595/SamarthyaBot/issues)** · **[✨ Request Feature](https://github.com/mebishnusahu0595/SamarthyaBot/issues)**
-
-<sub>If SamarthyaBot helps you, please give it a ⭐ — it really helps!</sub>
-
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:138808,50:FFFFFF,100:FF9933&height=100&section=footer" width="100%" alt=""/>
-
-</div>
+See [LICENSE](LICENSE). Made in India by [Bishnu Prasad Sahu](https://github.com/mebishnusahu0595).

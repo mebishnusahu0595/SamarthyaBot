@@ -1,38 +1,22 @@
 const mongoose = require('mongoose');
+const { Mixed, ObjectId } = mongoose.Schema.Types;
 
 const messageSchema = new mongoose.Schema({
     role: { type: String, enum: ['user', 'assistant', 'system', 'tool'], required: true },
-    content: { type: String, required: true },
-    language: { type: String, enum: ['hindi', 'hinglish', 'english'], default: 'english' },
-    toolCalls: [{
-        toolName: String,
-        arguments: mongoose.Schema.Types.Mixed,
-        result: mongoose.Schema.Types.Mixed,
-        status: { type: String, enum: ['pending', 'running', 'completed', 'failed', 'blocked'], default: 'pending' },
-        riskLevel: { type: String, enum: ['low', 'medium', 'high', 'critical'], default: 'low' },
-        notificationParams: mongoose.Schema.Types.Mixed,
-        executedAt: Date
-    }],
-    metadata: {
-        tokensUsed: Number,
-        responseTime: Number,
-        model: String,
-        sensitiveDataDetected: [String]
-    }
+    content: { type: String, default: '' },
+    toolCalls: [{ _id: false, toolName: String, arguments: Mixed, result: String, status: String, riskLevel: String }],
+    attachments: [String], // paths in the user's workspace folder
+    metadata: { tokensUsed: Number, model: String },
 }, { timestamps: true });
 
 const conversationSchema = new mongoose.Schema({
-    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    userId: { type: ObjectId, ref: 'User', required: true },
     title: { type: String, default: 'New Conversation' },
     messages: [messageSchema],
-    context: {
-        activePack: String,
-        language: String,
-        taskType: String
-    },
-    isActive: { type: Boolean, default: true },
+    isActive: { type: Boolean, default: true },  // false = deleted
+    isClosed: { type: Boolean, default: false }, // true after /new on a chat channel
     isPinned: { type: Boolean, default: false },
-    source: { type: String, enum: ['web', 'whatsapp', 'telegram'], default: 'web' }
+    source: { type: String, default: 'web' },    // web, telegram, discord, slack, whatsapp, notifications
 }, { timestamps: true });
 
 conversationSchema.index({ userId: 1, updatedAt: -1 });

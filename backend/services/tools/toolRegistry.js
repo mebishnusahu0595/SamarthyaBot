@@ -1,1551 +1,805 @@
-const { TOOL_PACKS } = require('../../config/constants');
-const fs = require('fs').promises;
-const fsSync = require('fs');
-const path = require('path');
+/**
+ * Every built-in skill. A tool is:
+ *   name, description, parameters   what the AI sees
+ *   execute(args, user, ctx)        returns { success, result, file?, undo? }
+ *   permission                      key in PERMISSIONS, or a function of the arguments
+ *   harmless(args)                  true when no question is needed
+ *   alwaysAsk(args, user)           true when even "always allow" must not skip the question
+ *   parallel                        only reads, so it may run next to others and viewers may use it
+ */
+const fsp = require('fs').promises;
+const fs = require('fs');
 const os = require('os');
-const { exec } = require('child_process');
-const nodemailer = require('nodemailer');
-const { Client } = require('ssh2');
-const workerClient = require('../worker/workerClient');
+const path = require('path');
+const crypto = require('crypto');
+const zlib = require('zlib');
+const { spawn } = require('child_process');
+const { TOOL_PACKS, say } = require('../../config/constants');
+const { HOME, WORKSPACE } = require('../../config/env');
 const sandbox = require('../security/sandboxService');
+const security = require('../security/securityService');
 const platform = require('../system/platform');
+const { runShell, cleanEnv } = require('../system/shell');
+const browser = require('../browser/browserService');
+const memoryService = require('../memory/memoryService');
+const gst = require('../system/gst');
+const { extract } = require('../knowledge/extract');
 
-// ────────────────────────────────────────────────────────────
-// REAL Tool Definitions — No more simulations!
-// ────────────────────────────────────────────────────────────
+const ok = (result, extra) => ({ success: true, result, ...extra });
+const fail = (result) => ({ success: false, result });
+const denied = (message) => Object.assign(new Error(message), { status: 400 });
+const uid = (user) => String(user?._id || user?.id || 'local');
+const ist = (d = new Date()) => d.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' });
+const str = (description, required = false) => ({ type: 'string', description, required });
+const num = (description, required = false) => ({ type: 'number', description, required });
+const getJSON = async (url) => {
+    const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new Error(`${new URL(url).host} answered ${res.status}`);
+    return res.json();
+};
 
-/**
- * Security: Command Blacklist Map
- * Prevent the AI (or user injection) from autonomously executing critically
- * destructive host/remote commands. Covers both *nix and Windows.
- * NOTE: anchored to the start of each (trimmed) command SEGMENT — see
- * assertCommandSafe(), which splits chained commands so that something like
- * `echo hi && rm -rf /` cannot slip past the blacklist.
- */
-const BLOCKED_COMMANDS = /^(sudo\s+)?(rm\s+-[a-z]*[rf]|rmdir|mkfs|dd\b|fdisk|shutdown|reboot|poweroff|halt|init\s+[06]|killall\s+-9|wget\s+.*\.sh|curl\s+.*\.sh|chmod\s+-R\s+777|chown\s+-R.*:.*\/|del\s+\/|rd\s+\/s|format\s+[a-z]:|diskpart|:\(\)\s*\{)/im;
+// ─────────── Files ───────────
 
-/**
- * Split a raw command into individually-checkable segments so chained /
- * piped / substituted commands are all validated, not just the first one.
- */
-function splitCommandSegments(command) {
-    return String(command)
-        // Split on every shell separator/substitution: && || ; | & newline $( `
-        .split(/&&|\|\||[;\n\r&|]|\$\(|`/)
-        .map(s => s.trim())
-        .filter(Boolean);
-}
-
-/**
- * Unified command safety gate. Returns { ok: boolean, reason?: string }.
- * Runs every segment through the blacklist AND the workspace sandbox.
- */
-function assertCommandSafe(command, { checkWorkspace = true } = {}) {
-    if (!command || typeof command !== 'string') {
-        return { ok: false, reason: '❌ No command provided.' };
-    }
-    for (const segment of splitCommandSegments(command)) {
-        if (BLOCKED_COMMANDS.test(segment)) {
-            return {
-                ok: false,
-                reason: `❌ Security Block: "${segment}" matches a restricted pattern (recursive delete, disk format, reboot, fork-bomb, remote shell download, etc.).`,
-            };
-        }
-    }
-    // Workspace + dangerous-pattern checks (fork bombs, /dev/sd*, etc.)
-    // Skipped for remote (SSH) targets, whose filesystem layout differs.
-    if (checkWorkspace) {
-        const sandboxCheck = sandbox.validateCommand(command);
-        if (!sandboxCheck.allowed) {
-            return { ok: false, reason: sandboxCheck.reason };
-        }
-    } else {
-        // Still apply the always-on dangerous-pattern guard for remote hosts.
-        for (const pattern of sandbox.blockedPatterns) {
-            if (pattern.test(command)) {
-                return { ok: false, reason: `🛡️ Safety Guard: remote command blocked — dangerous pattern detected.` };
-            }
-        }
-    }
-    return { ok: true };
-}
-
-/**
- * Workspace path safety gate for file operations. Honours
- * RESTRICT_TO_WORKSPACE (disabled => always allowed).
- */
-function assertPathSafe(filePath) {
-    const check = sandbox.validatePath(filePath);
-    return { ok: check.allowed, reason: check.reason };
-}
-
-/**
- * Safe directory — tools can only operate within this sandbox
- * Change this to allow broader access (at your own risk)
- */
-const BASE_DIR = path.join(os.homedir(), 'SamarthyaBot_Files');
-
-async function getSafeDir(user) {
-    let dir = BASE_DIR;
-    if (user && (user._id || user.id)) {
-        dir = path.join(BASE_DIR, String(user._id || user.id));
-    }
-    try {
-        await fs.mkdir(dir, { recursive: true });
-    } catch (e) { }
+function userDir(user) {
+    const dir = path.join(WORKSPACE, uid(user));
+    fs.mkdirSync(dir, { recursive: true });
     return dir;
 }
 
-const toolDefinitions = {
-
-    // ─────────── WEB SEARCH (Real via DuckDuckGo) ───────────
-    web_search: {
-        name: 'web_search',
-        description: 'Search the web for information using DuckDuckGo',
-        descriptionHi: 'इंटरनेट पर जानकारी खोजें',
-        riskLevel: 'low',
-        category: 'search',
-        parameters: {
-            query: { type: 'string', required: true, description: 'Search query' }
-        },
-        execute: async (args, userContext) => {
-            try {
-                const SAFE_DIR = await getSafeDir(userContext);
-                const query = encodeURIComponent(args.query);
-
-                // Use html.duckduckgo.com for much better real-time snippets than their JSON API
-                const response = await fetch(`https://html.duckduckgo.com/html/?q=${query}`, {
-                    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36' }
-                });
-
-                if (!response.ok) {
-                    throw new Error(`HTTP error ${response.status}`);
-                }
-
-                const html = await response.text();
-
-                // Extract snippets using regex
-                const snippetRegex = /<a class="result__snippet[^>]*>([\s\S]*?)<\/a>/g;
-                let match;
-                let snippets = [];
-
-                while ((match = snippetRegex.exec(html)) !== null && snippets.length < 4) {
-                    // Strip inner HTML tags (like <b> tags for bolding)
-                    const cleanText = match[1].replace(/<[^>]*>?/gm, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').trim();
-                    if (cleanText) snippets.push(cleanText);
-                }
-
-                let results = '';
-                if (snippets.length > 0) {
-                    results += `🔍 **Top Real-time Results:**\n\n`;
-                    snippets.forEach((snippet, i) => {
-                        results += `${i + 1}. ${snippet}\n`;
-                    });
-                } else {
-                    results = `🔍 No instant snippets found for "${args.query}". Try Google: https://www.google.com/search?q=${query}`;
-                }
-
-                // Try to extract some URLs as well
-                const urlRegex = /<a class="result__url" href="([^"]+)">/g;
-                const urls = [];
-                while ((match = urlRegex.exec(html)) !== null && urls.length < 3) {
-                    // Un-escape duckduckgo redirect wrapper if present
-                    let extractedUrl = match[1];
-                    if (extractedUrl.includes('?q=')) {
-                        const qMatch = extractedUrl.match(/\?q=([^&]+)/);
-                        if (qMatch) extractedUrl = decodeURIComponent(qMatch[1]);
-                    }
-                    if (extractedUrl && !urls.includes(extractedUrl) && extractedUrl.startsWith('http')) urls.push(extractedUrl);
-                }
-
-                if (urls.length > 0) {
-                    results += `\n🔗 **Sources:**\n${urls.map(u => `• ${u}`).join('\n')}`;
-                }
-
-                return { success: true, result: results };
-            } catch (error) {
-                return { success: false, result: `❌ Search failed: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── CALCULATOR (Real, safe eval) ───────────
-    calculate: {
-        name: 'calculate',
-        description: 'Perform mathematical calculations',
-        descriptionHi: 'गणितीय गणना करें',
-        riskLevel: 'low',
-        category: 'tool',
-        parameters: {
-            expression: { type: 'string', required: true, description: 'Math expression to evaluate' }
-        },
-        execute: async (args, userContext) => {
-            try {
-                const SAFE_DIR = await getSafeDir(userContext);
-                const sanitized = args.expression.replace(/[^0-9+\-*/().%\s]/g, '');
-                const result = Function('"use strict"; return (' + sanitized + ')')();
-                return {
-                    success: true,
-                    result: `🧮 **Calculation:**\n${args.expression} = **${result}**\n\n💡 GST tip: For 18% GST on ₹${result}, total = ₹${(result * 1.18).toFixed(2)}`
-                };
-            } catch (e) {
-                return { success: false, result: `❌ Calculation error: ${e.message}` };
-            }
-        }
-    },
-
-    // ─────────── WEATHER (Real via Open-Meteo — Free, No API key!) ───────────
-    weather_info: {
-        name: 'weather_info',
-        description: 'Get real-time weather for any city',
-        descriptionHi: 'शहर का रियल-टाइम मौसम जानें',
-        riskLevel: 'low',
-        category: 'search',
-        parameters: {
-            city: { type: 'string', required: true, description: 'City name' }
-        },
-        execute: async (args, userContext) => {
-            try {
-                const SAFE_DIR = await getSafeDir(userContext);
-                // Step 1: Geocode city name
-                const geoRes = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(args.city)}&count=1`);
-                const geoData = await geoRes.json();
-
-                if (!geoData.results || geoData.results.length === 0) {
-                    return { success: false, result: `❌ City "${args.city}" not found. Try English name.` };
-                }
-
-                const { latitude, longitude, name, country } = geoData.results[0];
-
-                // Step 2: Get weather
-                const weatherRes = await fetch(
-                    `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&timezone=Asia/Kolkata`
-                );
-                const weather = await weatherRes.json();
-                const c = weather.current;
-
-                const weatherCodes = {
-                    0: '☀️ Clear sky', 1: '🌤️ Mainly clear', 2: '⛅ Partly cloudy',
-                    3: '☁️ Overcast', 45: '🌫️ Fog', 48: '🌫️ Rime fog',
-                    51: '🌦️ Light drizzle', 53: '🌦️ Moderate drizzle', 55: '🌧️ Dense drizzle',
-                    61: '🌧️ Slight rain', 63: '🌧️ Moderate rain', 65: '🌧️ Heavy rain',
-                    71: '🌨️ Slight snow', 73: '🌨️ Moderate snow', 75: '❄️ Heavy snow',
-                    80: '🌦️ Rain showers', 81: '🌧️ Moderate showers', 82: '⛈️ Violent showers',
-                    95: '⛈️ Thunderstorm', 96: '⛈️ Thunderstorm with hail'
-                };
-
-                const desc = weatherCodes[c.weather_code] || '🌡️ Unknown';
-
-                return {
-                    success: true,
-                    result: `🌤️ **Weather for ${name}, ${country}**\n\n` +
-                        `${desc}\n` +
-                        `🌡️ Temperature: **${c.temperature_2m}°C**\n` +
-                        `💧 Humidity: **${c.relative_humidity_2m}%**\n` +
-                        `💨 Wind: **${c.wind_speed_10m} km/h**\n\n` +
-                        `🕐 Updated: ${new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })} IST`
-                };
-            } catch (error) {
-                return { success: false, result: `❌ Weather fetch failed: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── FILE READ (Real — FULL OS ACCESS) ───────────
-    file_read: {
-        name: 'file_read',
-        description: 'Read contents of any file on the system. Provide absolute path or filename (defaults to user home directory).',
-        descriptionHi: 'फ़ाइल की सामग्री पढ़ें',
-        riskLevel: 'medium',
-        category: 'file',
-        parameters: {
-            path: { type: 'string', required: true, description: 'Absolute path or filename' }
-        },
-        execute: async (args, userContext) => {
-            try {
-                const SAFE_DIR = await getSafeDir(userContext);
-                // Normalize: LLM may use file_path, filename, file_name, etc.
-                const argPath = args.path || args.file_path || args.filename || args.file_name || args.file;
-                if (!argPath) return { success: false, result: '❌ Please provide a file path/name.' };
-                // Resolve absolute (cross-platform) vs. workspace-relative paths
-                let filePath = path.isAbsolute(argPath) ? path.resolve(argPath) : path.resolve(SAFE_DIR, argPath);
-
-                // Enforce workspace sandbox (no-op when RESTRICT_TO_WORKSPACE=false)
-                const guard = assertPathSafe(filePath);
-                if (!guard.ok) return { success: false, result: guard.reason };
-
-                const stat = await fs.stat(filePath);
-                if (stat.isDirectory()) {
-                    const files = await fs.readdir(filePath);
-                    return {
-                        success: true,
-                        result: `📁 **Directory listing: ${argPath}**\n\n${files.map(f => `• ${f}`).join('\n') || '(empty folder)'}`
-                    };
-                }
-
-                // Don't read files over 1MB
-                if (stat.size > 1024 * 1024) {
-                    return { success: false, result: `❌ File too large (${(stat.size / 1024).toFixed(1)}KB). Max 1MB.` };
-                }
-
-                const content = await fs.readFile(filePath, 'utf-8');
-                const ext = path.extname(filePath).slice(1).toLowerCase();
-
-                return {
-                    success: true,
-                    result: `📄 **File: ${argPath}** (${stat.size} bytes)\n\n\`\`\`\n${content}\n\`\`\``
-                };
-            } catch (error) {
-                if (error.code === 'ENOENT') {
-                    // List available files instead
-                    try {
-                        const files = await fs.readdir(SAFE_DIR);
-                        return {
-                            success: false,
-                            result: `❌ File not found: "${argPath}"\n\n📁 Available files in SamarthyaBot_Files:\n${files.map(f => `• ${f}`).join('\n') || '(empty — write a file first!)'}`
-                        };
-                    } catch (e) {
-                        return { success: false, result: `❌ File not found: "${argPath}"` };
-                    }
-                }
-                return { success: false, result: `❌ File read error: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── FILE WRITE (Real — FULL OS ACCESS) ───────────
-    file_write: {
-        name: 'file_write',
-        description: 'Write/create any file on the system. Provide absolute path or filename (defaults to user home directory).',
-        descriptionHi: 'फ़ाइल बनाएं या लिखें',
-        riskLevel: 'medium',
-        category: 'file',
-        parameters: {
-            path: { type: 'string', required: true, description: 'Absolute path or filename' },
-            content: { type: 'string', required: true, description: 'Content to write' }
-        },
-        execute: async (args, userContext) => {
-            try {
-                const SAFE_DIR = await getSafeDir(userContext);
-                // Normalize: LLM may use file_path, filename, etc.
-                const argPath = args.path || args.file_path || args.filename || args.file_name || args.file;
-                if (!argPath) return { success: false, result: '❌ Please provide a file path/name.' };
-                // Resolve absolute (cross-platform) vs. workspace-relative paths
-                let filePath = path.isAbsolute(argPath) ? path.resolve(argPath) : path.resolve(SAFE_DIR, argPath);
-
-                // Enforce workspace sandbox (no-op when RESTRICT_TO_WORKSPACE=false)
-                const guard = assertPathSafe(filePath);
-                if (!guard.ok) return { success: false, result: guard.reason };
-
-                // Create subdirectories if needed
-                await fs.mkdir(path.dirname(filePath), { recursive: true });
-
-                const argContent = args.content ?? args.data ?? args.body ?? args.text ?? "";
-                await fs.writeFile(filePath, String(argContent), 'utf-8');
-                const stat = await fs.stat(filePath);
-
-                return {
-                    success: true,
-                    result: `✅ **File written successfully!**\n\n📄 Path: ~/SamarthyaBot_Files/${argPath}\n📏 Size: ${stat.size} bytes\n🕐 Time: ${new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })} IST`
-                };
-            } catch (error) {
-                return { success: false, result: `❌ File write error: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── DIRECTORY LIST (Real — FULL OS ACCESS) ───────────
-    file_list: {
-        name: 'file_list',
-        description: 'List all files in a directory. Provide absolute path (defaults to user home directory).',
-        descriptionHi: 'फ़ोल्डर की सभी फाइलें दिखाएं',
-        riskLevel: 'low',
-        category: 'file',
-        parameters: {
-            path: { type: 'string', required: false, description: 'Absolute directory path to list' }
-        },
-        execute: async (args, userContext) => {
-            try {
-                const SAFE_DIR = await getSafeDir(userContext);
-                const targetDir = args.path
-                    ? (path.isAbsolute(args.path) ? path.resolve(args.path) : path.resolve(SAFE_DIR, args.path))
-                    : SAFE_DIR;
-
-                // Enforce workspace sandbox (no-op when RESTRICT_TO_WORKSPACE=false)
-                const guard = assertPathSafe(targetDir);
-                if (!guard.ok) return { success: false, result: guard.reason };
-
-                const files = await fs.readdir(targetDir, { withFileTypes: true });
-                if (files.length === 0) {
-                    return { success: true, result: `📁 ${targetDir} is empty.` };
-                }
-
-                let listing = `📁 **${targetDir}**\n\n`;
-                for (const f of files) {
-                    const icon = f.isDirectory() ? '📂' : '📄';
-                    try {
-                        const stat = await fs.stat(path.join(targetDir, f.name));
-                        const size = f.isDirectory() ? 'folder' : `${(stat.size / 1024).toFixed(1)}KB`;
-                        listing += `${icon} ${f.name} (${size})\n`;
-                    } catch (e) {
-                        listing += `${icon} ${f.name}\n`;
-                    }
-                }
-                return { success: true, result: listing };
-            } catch (error) {
-                return { success: false, result: `❌ List error: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── SEND EMAIL (Real via Nodemailer + Gmail) ───────────
-    send_email: {
-        name: 'send_email',
-        description: 'Send a real email via Gmail SMTP',
-        descriptionHi: 'ईमेल भेजें (Gmail)',
-        riskLevel: 'high',
-        category: 'email',
-        parameters: {
-            to: { type: 'string', required: true, description: 'Recipient email' },
-            subject: { type: 'string', required: true, description: 'Email subject' },
-            body: { type: 'string', required: true, description: 'Email body. CAUTION: You MUST use \\n for newlines instead of actual linebreaks inside this string.' }
-        },
-        execute: async (args, userContext) => {
-            try {
-                const SAFE_DIR = await getSafeDir(userContext);
-                const emailUser = process.env.SMTP_EMAIL;
-                const emailPass = process.env.SMTP_PASSWORD;
-
-                if (!emailUser || !emailPass) {
-                    return {
-                        success: false,
-                        result: `❌ **Email not configured!**\n\n🔧 Setup steps:\n1. Go to Google Account → Security → App Passwords\n2. Generate an App Password for "Mail"\n3. Add to .env:\n\`\`\`\nSMTP_EMAIL=your_gmail@gmail.com\nSMTP_PASSWORD=your_16_char_app_password\n\`\`\`\n4. Restart server`
-                    };
-                }
-
-                const transporter = nodemailer.createTransport({
-                    service: 'gmail',
-                    auth: {
-                        user: emailUser,
-                        pass: emailPass
-                    }
-                });
-
-                const isHtml = args.body.includes('<') && args.body.includes('>');
-
-                const info = await transporter.sendMail({
-                    from: `"SamarthyaBot" <${emailUser}>`,
-                    to: args.to,
-                    subject: args.subject,
-                    [isHtml ? 'html' : 'text']: args.body
-                });
-
-                return {
-                    success: true,
-                    result: `✅ **Email sent successfully!**\n\n📧 To: ${args.to}\n📋 Subject: ${args.subject}\n🆔 Message ID: ${info.messageId}\n🕐 Sent at: ${new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })} IST`
-                };
-            } catch (error) {
-                return { success: false, result: `❌ Email failed: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── NOTE/REMINDER (Real — saves to filesystem) ───────────
-    note_take: {
-        name: 'note_take',
-        description: 'Save a note to ~/SamarthyaBot_Files/notes/',
-        descriptionHi: 'नोट सेव करें',
-        riskLevel: 'low',
-        category: 'tool',
-        parameters: {
-            title: { type: 'string', required: true, description: 'Note title' },
-            content: { type: 'string', required: true, description: 'Note content' }
-        },
-        execute: async (args, userContext) => {
-            try {
-                const SAFE_DIR = await getSafeDir(userContext);
-                const notesDir = path.join(SAFE_DIR, 'notes');
-                await fs.mkdir(notesDir, { recursive: true });
-
-                const filename = `${args.title.replace(/[^a-zA-Z0-9_\- ]/g, '').replace(/\s+/g, '_')}_${Date.now()}.md`;
-                const filePath = path.join(notesDir, filename);
-
-                const noteContent = `# ${args.title}\n\n_Created: ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}_\n\n${args.content}`;
-                await fs.writeFile(filePath, noteContent, 'utf-8');
-
-                return {
-                    success: true,
-                    result: `📝 **Note saved!**\n\n📄 File: ~/SamarthyaBot_Files/notes/${filename}\n📋 Title: ${args.title}\n🕐 Time: ${new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })} IST`
-                };
-            } catch (error) {
-                return { success: false, result: `❌ Note save error: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── REMINDER (Real — writes to file + shows time) ───────────
-    reminder_set: {
-        name: 'reminder_set',
-        description: 'Set a reminder (saved to file)',
-        descriptionHi: 'रिमाइंडर सेट करें',
-        riskLevel: 'low',
-        category: 'tool',
-        parameters: {
-            message: { type: 'string', required: true, description: 'Reminder message' },
-            time: { type: 'string', required: false, description: 'When to remind (IST)' },
-            isoDate: { type: 'string', required: false, description: 'When to remind exactly, specified as ISO-8601 UTC date string (e.g. 2026-03-02T10:00:00Z)' },
-            delayInSeconds: { type: 'number', required: false, description: 'If the requested time is relative (like "in 20 seconds" or "after 5 minutes"), specify total seconds here (e.g. 20, 300) for high precision.' }
-        },
-        execute: async (args, userContext) => {
-            try {
-                // Fallbacks if LLM hallucinated keys
-                const message = args.message || args.description || 'Reminder';
-                const delayInput = args.delayInSeconds || args.time_in_seconds || args.seconds || 0;
-
-                let delayMs = 0;
-                let gcalLink = '';
-                const gcalTitle = encodeURIComponent(message);
-
-                if (delayInput > 0) {
-                    delayMs = delayInput * 1000;
-                    const d = new Date(Date.now() + delayMs);
-                    const dEnd = new Date(d.getTime() + 30 * 60000);
-                    const formatIso = (dateObj) => dateObj.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
-                    gcalLink = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${gcalTitle}&dates=${formatIso(d)}/${formatIso(dEnd)}`;
-                } else if (args.isoDate) {
-                    try {
-                        const targetTime = new Date(args.isoDate);
-                        if (!isNaN(targetTime)) {
-                            delayMs = Math.max(0, targetTime.getTime() - Date.now());
-                            const dEnd = new Date(targetTime.getTime() + 30 * 60000); // +30 mins
-                            const formatIso = (dateObj) => dateObj.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
-                            gcalLink = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${gcalTitle}&dates=${formatIso(targetTime)}/${formatIso(dEnd)}`;
-                        }
-                    } catch (e) { }
-                }
-
-                if (!gcalLink) {
-                    gcalLink = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${gcalTitle}`;
-                }
-
-                return {
-                    success: true,
-                    notificationParams: {
-                        message: message,
-                        delayMs: delayMs || 5000 // default 5s if can't parse
-                    },
-                    result: `⏰ **Live Reminder set!**\n\n💬 ${message}\n🕐 Time: ${args.time || 'No specific time'}\n\n_Browser notification scheduled! Please keep this tab open._\n\n✨ **[Add to Google Calendar](${gcalLink})** (Gets you email & web notifications!)`
-                };
-            } catch (error) {
-                return { success: false, result: `❌ Reminder error: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── SYSTEM INFO (Real OS data) ───────────
-    system_info: {
-        name: 'system_info',
-        description: 'Get system information (CPU, RAM, OS)',
-        descriptionHi: 'सिस्टम की जानकारी प्राप्त करें',
-        riskLevel: 'low',
-        category: 'system',
-        parameters: {},
-        execute: async (args, userContext) => {
-            const totalMem = os.totalmem();
-            const freeMem = os.freemem();
-            const usedMem = totalMem - freeMem;
-            const cpus = os.cpus();
-            const uptime = os.uptime();
-
-            const hours = Math.floor(uptime / 3600);
-            const mins = Math.floor((uptime % 3600) / 60);
-
-            return {
-                success: true,
-                result: `🖥️ **System Information**\n\n` +
-                    `💻 OS: ${os.type()} ${os.release()} (${os.arch()})\n` +
-                    `🏠 Hostname: ${os.hostname()}\n` +
-                    `👤 User: ${os.userInfo().username}\n` +
-                    `🧠 CPU: ${cpus[0]?.model || 'Unknown'} (${cpus.length} cores)\n` +
-                    `💾 RAM: ${(usedMem / 1073741824).toFixed(1)}GB / ${(totalMem / 1073741824).toFixed(1)}GB (${((usedMem / totalMem) * 100).toFixed(0)}% used)\n` +
-                    `💿 Free RAM: ${(freeMem / 1073741824).toFixed(1)}GB\n` +
-                    `⏱️ Uptime: ${hours}h ${mins}m\n` +
-                    `📂 Home: ${os.homedir()}\n` +
-                    `🕐 Time: ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST`
-            };
-        }
-    },
-
-    // ─────────── DEVOPS / STREAMING EXECUTION (Go Worker Integration) ───────────
-    devops_execute_stream: {
-        name: 'devops_execute_stream',
-        description: `Run long or complex shell commands (like npm install, git push, vercel deploy) and stream the output back. Required for any heavy DevOps/Auto-Coder tasks. Uses the Go micro-worker when available, with an automatic native fallback on every OS. Host OS: ${platform.describe()}. Use commands valid for this OS.`,
-        descriptionHi: 'लाइव शेल कमांड चलाएं',
-        riskLevel: 'critical',
-        category: 'system',
-        parameters: {
-            command: { type: 'string', required: true, description: 'Command to execute safely via Go' },
-            dir: { type: 'string', required: false, description: 'Working directory for the command' }
-        },
-        execute: async (args, userContext) => {
-            const safe = assertCommandSafe(args.command);
-            if (!safe.ok) return { success: false, result: safe.reason };
-
-            return new Promise((resolve) => {
-                let liveLog = '';
-
-                // Let the Go worker handle the heavy lifting!
-                workerClient.executeCommand(args.command, args.dir || '', (data, type) => {
-                    // Collect live output
-                    liveLog += data + '\\n';
-                    // Optional: If we had a websocket to the frontend dashboard, we'd emit it here!
-                }).then(({ success, exitCode, output, elapsed }) => {
-                    // Combine whatever was streamed
-                    const finalOutput = output || liveLog;
-
-                    if (!success) {
-                        resolve({
-                            success: false,
-                            result: `❌ Execution Failed (Code ${exitCode}):\n\`\`\`\n${finalOutput.substring(finalOutput.length > 3000 ? finalOutput.length - 3000 : 0)}\n\`\`\``
-                        });
-                        return;
-                    }
-                    resolve({
-                        success: true,
-                        result: `✅ **Success:** \`${args.command}\`\n⏱️ Elapsed: ${elapsed}ms\n\n\`\`\`\n${finalOutput.substring(0, 3000)}\n\`\`\``
-                    });
-                }).catch(err => {
-                    resolve({ success: false, result: `❌ Worker Error: ${err.message}` });
-                });
-            });
-        }
-    },
-
-    // ─────────── LEGACY RUN COMMAND (Kept for instant small commands) ───────────
-    run_command: {
-        name: 'run_command',
-        description: `Run basic, instant shell commands natively. Host OS: ${platform.describe()}. IMPORTANT — use commands valid for this OS: on Windows use 'dir', 'type', 'copy'; on macOS/Linux use 'ls', 'cat', 'cp'. To open a URL/file/app prefer the 'open_path' tool (it auto-picks start/open/xdg-open).`,
-        descriptionHi: 'शेल कमांड चलाएं',
-        riskLevel: 'critical',
-        category: 'system',
-        parameters: {
-            command: { type: 'string', required: true, description: 'Shell command to execute (must match the host OS)' }
-        },
-        execute: async (args, userContext) => {
-            const safe = assertCommandSafe(args.command);
-            if (!safe.ok) return { success: false, result: safe.reason };
-
-            const { shell } = platform.getShell();
-            return new Promise((resolve) => {
-                exec(args.command, { timeout: 15000, maxBuffer: 1024 * 1024, shell, windowsHide: true }, (error, stdout, stderr) => {
-                    if (error) {
-                        resolve({
-                            success: false,
-                            result: `❌ Command failed:\n\`\`\`\n${stderr || error.message}\n\`\`\``
-                        });
-                        return;
-                    }
-                    resolve({
-                        success: true,
-                        result: `💻 **Command:** \`${args.command}\`\n\n\`\`\`\n${(stdout || '(no output)').substring(0, 3000)}\n\`\`\``
-                    });
-                });
-            });
-        }
-    },
-
-    // ─────────── REMOTE VPS DEPLOYMENT (SSH Stream) ───────────
-    ssh_deploy: {
-        name: 'ssh_deploy',
-        description: 'Login to a remote VPS server via SSH and execute commands autonomously (e.g., git pull, npm run build, pm2 restart).',
-        descriptionHi: 'रिमोट सर्वर पर कमांड चलाएं',
-        riskLevel: 'critical',
-        category: 'system',
-        parameters: {
-            host: { type: 'string', required: true, description: 'Server IP or Hostname' },
-            username: { type: 'string', required: true, description: 'SSH Username (e.g., root)' },
-            password: { type: 'string', required: false, description: 'SSH Password (if key is not used)' },
-            privateKeyPath: { type: 'string', required: false, description: 'Absolute path to local SSH private key file (if password is not used)' },
-            command: { type: 'string', required: true, description: 'Command string to run on the remote VPS (e.g., "cd /var/www && git pull")' }
-        },
-        execute: async (args, userContext) => {
-            const safe = assertCommandSafe(args.command, { checkWorkspace: false });
-            if (!safe.ok) return { success: false, result: safe.reason };
-
-            return new Promise(async (resolve) => {
-                const conn = new Client();
-                let outputLog = '';
-
-                // Build SSH config
-                const config = {
-                    host: args.host,
-                    port: 22,
-                    username: args.username,
-                    readyTimeout: 10000 // 10s connection timeout
-                };
-
-                // Auth strategy
-                if (args.password) {
-                    config.password = args.password;
-                } else if (args.privateKeyPath) {
-                    try {
-                        config.privateKey = await fs.readFile(args.privateKeyPath, 'utf8');
-                    } catch (e) {
-                        return resolve({ success: false, result: `❌ Failed to read private key at ${args.privateKeyPath}: ${e.message}` });
-                    }
-                } else {
-                    return resolve({ success: false, result: `❌ Missing Authentication. Provide either 'password' or 'privateKeyPath'.` });
-                }
-
-                conn.on('ready', () => {
-                    outputLog += `[SSH] Connected to ${args.username}@${args.host} successfully.\n`;
-                    outputLog += `[SSH] Executing: ${args.command}\n\n`;
-
-                    conn.exec(args.command, (err, stream) => {
-                        if (err) {
-                            conn.end();
-                            return resolve({ success: false, result: `❌ Command Execution Error:\n\`\`\`\n${err.message}\n\`\`\`` });
-                        }
-
-                        stream.on('close', (code, signal) => {
-                            conn.end();
-                            const success = code === 0;
-                            const statusIcon = success ? '✅' : '❌';
-
-                            resolve({
-                                success: success,
-                                result: `${statusIcon} **SSH Execution Complete** (Exit Code: ${code})\n\n\`\`\`\n${outputLog.substring(outputLog.length > 3000 ? outputLog.length - 3000 : 0)}\n\`\`\``
-                            });
-                        }).on('data', (data) => {
-                            outputLog += data.toString();
-                        }).stderr.on('data', (data) => {
-                            outputLog += data.toString();
-                        });
-                    });
-                }).on('error', (err) => {
-                    resolve({ success: false, result: `❌ SSH Connection Error to ${args.host}: ${err.message}` });
-                });
-
-                // Start connection
-                conn.connect(config);
-            });
-        }
-    },
-
-    // ─────────── GST REMINDER (Real — saves reminder files) ───────────
-    gst_reminder: {
-        name: 'gst_reminder',
-        description: 'Set GST filing reminder with real deadlines',
-        descriptionHi: 'GST फाइलिंग रिमाइंडर',
-        riskLevel: 'low',
-        category: 'tool',
-        parameters: {
-            gstType: { type: 'string', required: true, description: 'GST return type (GSTR-1, GSTR-3B, etc.)' },
-            dueDate: { type: 'string', required: false, description: 'Due date' }
-        },
-        execute: async (args, userContext) => {
-            const gstDates = {
-                'GSTR-1': { day: 11, desc: '11th of next month', late: '₹50/day (₹20 for nil)' },
-                'GSTR-3B': { day: 20, desc: '20th of next month', late: '₹50/day (₹20 for nil) + 18% interest' },
-                'GSTR-9': { day: 31, desc: 'December 31st', late: '₹200/day (max ₹5000)' },
-                'GSTR-4': { day: 30, desc: 'April 30th (annual)', late: '₹50/day (₹20 for nil)' },
-                'GSTR-2A': { day: 0, desc: 'Auto-populated', late: 'N/A' }
-            };
-
-            const info = gstDates[args.gstType?.toUpperCase()] || null;
-
-            // Save reminder to file
-            try {
-                const SAFE_DIR = await getSafeDir(userContext);
-                const remindersDir = path.join(SAFE_DIR, 'reminders');
-                await fs.mkdir(remindersDir, { recursive: true });
-                const reminder = {
-                    type: 'gst',
-                    gstType: args.gstType,
-                    dueDate: info?.desc || args.dueDate || 'Unknown',
-                    createdAt: new Date().toISOString()
-                };
-                await fs.writeFile(
-                    path.join(remindersDir, `gst_${args.gstType}_${Date.now()}.json`),
-                    JSON.stringify(reminder, null, 2)
-                );
-            } catch (e) { /* non-critical */ }
-
-            if (info) {
-                return {
-                    success: true,
-                    result: `🏢 **GST Reminder Set!**\n\n📋 Return: **${args.gstType.toUpperCase()}**\n📅 Due: **${info.desc}**\n💸 Late Fee: ${info.late}\n\n⚠️ Late filing se penalty + interest lagti hai!\n📄 Reminder saved to ~/SamarthyaBot_Files/reminders/`
-                };
-            }
-
-            return {
-                success: true,
-                result: `🏢 GST Reminder Set for ${args.gstType}\nDue: ${args.dueDate || 'Check GST portal'}\n\n📄 Reminder saved.`
-            };
-        }
-    },
-
-    // ─────────── UPI LINK GENERATOR (Real deep link) ───────────
-    upi_generate: {
-        name: 'upi_generate',
-        description: 'Generate a real UPI payment link',
-        descriptionHi: 'UPI पेमेंट लिंक बनाएं',
-        riskLevel: 'medium',
-        category: 'tool',
-        parameters: {
-            amount: { type: 'number', required: true, description: 'Amount in INR' },
-            upiId: { type: 'string', required: true, description: 'UPI ID to receive payment' },
-            name: { type: 'string', required: false, description: 'Payee name' },
-            note: { type: 'string', required: false, description: 'Payment note' }
-        },
-        execute: async (args, userContext) => {
-            const params = new URLSearchParams({
-                pa: args.upiId,
-                am: String(args.amount),
-                cu: 'INR',
-                tn: args.note || 'Payment'
-            });
-            if (args.name) params.set('pn', args.name);
-
-            const upiLink = `upi://pay?${params.toString()}`;
-
-            return {
-                success: true,
-                result: `💳 **UPI Payment Link Generated!**\n\n` +
-                    `• **UPI ID:** ${args.upiId}\n` +
-                    `• **Amount:** ₹${args.amount}\n` +
-                    `• **Payee:** ${args.name || 'N/A'}\n` +
-                    `• **Note:** ${args.note || 'Payment'}\n\n` +
-                    `🔗 Link: \`${upiLink}\`\n\n` +
-                    `📱 Click on phone to open GPay/PhonePe/Paytm with pre-filled details!`
-            };
-        }
-    },
-
-    // ─────────── SUMMARIZE TEXT (via Gemini API) ───────────
-    summarize_text: {
-        name: 'summarize_text',
-        description: 'Summarize a long text or document',
-        descriptionHi: 'लंबे टेक्स्ट का सारांश',
-        riskLevel: 'low',
-        category: 'tool',
-        parameters: {
-            text: { type: 'string', required: true, description: 'Text to summarize' }
-        },
-        execute: async (args, userContext) => {
-            const words = args.text.split(/\s+/).length;
-            // The LLM itself will summarize this — tool just provides metadata
-            return {
-                success: true,
-                result: `📄 **Text to Summarize** (${words} words):\n\n${args.text.substring(0, 500)}${args.text.length > 500 ? '...' : ''}\n\n_The AI will now provide a concise summary._`
-            };
-        }
-    },
-
-    // ─────────── CALENDAR (saves events to file) ───────────
-    calendar_schedule: {
-        name: 'calendar_schedule',
-        description: 'Schedule a calendar event (saved locally)',
-        descriptionHi: 'कैलेंडर में इवेंट शेड्यूल करें',
-        riskLevel: 'medium',
-        category: 'calendar',
-        parameters: {
-            title: { type: 'string', required: true, description: 'Event title' },
-            date: { type: 'string', required: true, description: 'Event date' },
-            time: { type: 'string', required: false, description: 'Event time (IST)' },
-            isoDate: { type: 'string', required: false, description: 'Event exact datetime as ISO-8601 UTC string (e.g. 2026-03-02T10:00:00Z)' }
-        },
-        execute: async (args, userContext) => {
-            try {
-                const SAFE_DIR = await getSafeDir(userContext);
-                const calDir = path.join(SAFE_DIR, 'calendar');
-                await fs.mkdir(calDir, { recursive: true });
-
-                const event = {
-                    title: args.title,
-                    date: args.date,
-                    time: args.time || 'All day',
-                    createdAt: new Date().toISOString()
-                };
-
-                const filename = `event_${Date.now()}.json`;
-                await fs.writeFile(path.join(calDir, filename), JSON.stringify(event, null, 2));
-
-                let gcalLink = '';
-                const gcalTitle = encodeURIComponent(args.title);
-                if (args.isoDate) {
-                    try {
-                        const d = new Date(args.isoDate);
-                        if (!isNaN(d)) {
-                            const dEnd = new Date(d.getTime() + 60 * 60000); // 1 hour duration
-                            const formatIso = (dateObj) => dateObj.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
-                            gcalLink = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${gcalTitle}&dates=${formatIso(d)}/${formatIso(dEnd)}`;
-                        }
-                    } catch (e) { }
-                }
-                if (!gcalLink) {
-                    gcalLink = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${gcalTitle}`;
-                }
-
-                return {
-                    success: true,
-                    result: `📅 **Event Scheduled!**\n\n📋 Title: ${args.title}\n📆 Date: ${args.date}\n🕐 Time: ${args.time || 'All day'}\n📄 Saved file: \`calendar/${filename}\`\n\n✨ **[Add to Google Calendar](${gcalLink})** (Gets you email & web notifications!)`
-                };
-            } catch (error) {
-                return { success: false, result: `❌ Calendar error: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── ADVANCED BROWSER AUTOMATION (Puppeteer) ───────────
-    browser_action: {
-        name: 'browser_action',
-        description: 'Auto-control a chromium browser. It can navigate, click, type, and read the screen autonomously. Use this to create Github repos, write docs, or scrape web UI.',
-        descriptionHi: 'ब्राउज़र पे ऑटोमैटिक काम करें',
-        riskLevel: 'high',
-        category: 'browser',
-        parameters: {
-            url: { type: 'string', required: true, description: 'URL to navigate to or interact with.' },
-            actions: {
-                type: 'string',
-                required: false,
-                description: 'JSON array of actions. Format: [{"type":"click","selector":"#submit"},{"type":"type","selector":"#email","text":"my@email.com"},{"type":"wait","ms":2000},{"type":"extract","selector":"body"}]'
-            }
-        },
-        execute: async (args, userContext) => {
-            return new Promise(async (resolve) => {
-                const puppeteer = require('puppeteer-core');
-                let browser;
-                let log = `🌐 **Browser Automation Started:** ${args.url}\n`;
-
-                try {
-                    // Discover an installed Chromium-based browser across Windows/macOS/Linux.
-                    const validPath = platform.findBrowser();
-                    if (!validPath) {
-                        return resolve({
-                            success: false,
-                            result: `❌ No Chrome/Edge/Brave/Chromium browser found for Puppeteer on this ${platform.OS} machine.\n\n💡 Install Google Chrome, or set CHROME_PATH in your .env to the browser executable path.`
-                        });
-                    }
-
-                    browser = await puppeteer.launch({
-                        executablePath: validPath,
-                        headless: false, // Make it visible to the user!
-                        defaultViewport: null,
-                        // --no-sandbox is required on many Linux servers / containers.
-                        args: platform.isLinux ? ['--no-sandbox', '--disable-setuid-sandbox', '--start-maximized'] : ['--start-maximized'],
-                    });
-
-                    const page = await browser.newPage();
-                    await page.goto(args.url, { waitUntil: 'networkidle2' });
-                    log += `✅ Loaded: ${args.url}\n`;
-
-                    if (args.actions) {
-                        const actionsList = JSON.parse(args.actions);
-                        for (let act of actionsList) {
-                            if (act.type === 'click') {
-                                await page.click(act.selector);
-                                log += `🖱️ Clicked: ${act.selector}\n`;
-                            } else if (act.type === 'type') {
-                                await page.type(act.selector, act.text);
-                                log += `⌨️ Typed "${act.text}" into ${act.selector}\n`;
-                            } else if (act.type === 'wait') {
-                                await new Promise(r => setTimeout(r, act.ms));
-                                log += `⏳ Waited ${act.ms}ms\n`;
-                            } else if (act.type === 'extract') {
-                                const text = await page.$eval(act.selector, el => el.innerText);
-                                log += `📄 Extracted text from ${act.selector}:\n\`\`\`\n${text.substring(0, 500)}...\n\`\`\`\n`;
-                            }
-                        }
-                    }
-
-                    // Leave browser open for the user if it's a visual task
-                    setTimeout(() => browser.close(), 60000);
-
-                    resolve({ success: true, result: log + '\n✨ Browser task completed successfully.' });
-                } catch (err) {
-                    if (browser) await browser.close();
-                    resolve({ success: false, result: `❌ Browser Action Failed:\n${err.message}\n\nLogs:\n${log}` });
-                }
-            });
-        }
-    },
-
-    // ─────────── CAPTURE DESKTOP SCREENSHOT (Real OS screenshot) ───────────
-    capture_desktop_screenshot: {
-        name: 'capture_desktop_screenshot',
-        description: 'Capture a screenshot of the host desktop for screen understanding.',
-        descriptionHi: 'स्क्रीनशॉट लें',
-        riskLevel: 'medium',
-        category: 'system',
-        parameters: {},
-        execute: async (args, userContext) => {
-            return new Promise((resolve) => {
-                const screenshot = require('screenshot-desktop');
-                screenshot({ format: 'png' })
-                    .then((imgRaw) => {
-                        const base64 = imgRaw.toString('base64');
-                        resolve({
-                            success: true,
-                            result: `📸 **Screenshot Captured successfully!**\nUse the analyze_screen tool or your vision capabilities to see what is on screen.\n[IMAGE_DATA_BASE64_READY_INTERNAL_USE]`
-                        });
-                    })
-                    .catch((err) => {
-                        resolve({ success: false, result: `❌ Screenshot failed: ${err.message}` });
-                    });
-            });
-        }
-    },
-
-    // ─────────── SCHEDULE BACKGROUND TASK (Autonomous Mode) ───────────
-    schedule_background_task: {
-        name: 'schedule_background_task',
-        description: 'Schedule a recurring or delayed task for the AI to execute automatically in the background without user intervention.',
-        descriptionHi: 'ऑटोमैटिक टास्क सेट करें',
-        riskLevel: 'high',
-        category: 'system',
-        parameters: {
-            taskName: { type: 'string', required: true, description: 'Short name for the background task' },
-            prompt: { type: 'string', required: true, description: 'Detailed prompt/instructions of what the AI should do when the task runs' },
-            intervalMinutes: { type: 'number', required: true, description: 'How often to run in minutes. 0 means run exactly once.' },
-            startDelayMinutes: { type: 'number', required: false, description: 'Delay before first run in minutes. Default 0.' }
-        },
-        execute: async (args, userContext) => {
-            try {
-                const BackgroundJob = require('../../models/BackgroundJob');
-                const startDelay = args.startDelayMinutes || 0;
-                const nextRunAt = new Date(Date.now() + startDelay * 60000);
-
-                const job = new BackgroundJob({
-                    userId: userContext._id || userContext.id,
-                    taskName: args.taskName,
-                    prompt: args.prompt,
-                    intervalMinutes: args.intervalMinutes,
-                    nextRunAt: nextRunAt
-                });
-
-                await job.save();
-
-                return {
-                    success: true,
-                    result: `⏳ **Background Task Scheduled!**\n\n🎯 Task: ${args.taskName}\n🔄 Interval: ${args.intervalMinutes === 0 ? 'Run once' : `Every ${args.intervalMinutes}m`}\n🕒 Next run: ${nextRunAt.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST\n\n_The AI will autonomously execute this task in the background._`
-                };
-            } catch (err) {
-                return { success: false, result: `❌ Schedule failed: ${err.message}` };
-            }
-        }
-    },
-
-    // ─────────── SIMULATE TASK (Task Replay Mode) ───────────
-    simulate_task: {
-        name: 'simulate_task',
-        description: 'Simulate a complex action without actually executing it. Explain what would happen, files touched, and APIs called.',
-        descriptionHi: 'टास्क का सिमुलेशन करें',
-        riskLevel: 'low',
-        category: 'tool',
-        parameters: {
-            taskDecription: { type: 'string', required: true, description: 'Description of the task to simulate' }
-        },
-        execute: async (args, userContext) => {
-            return {
-                success: true,
-                result: `🧪 **TASK SIMULATION MODE ACTIVE**\n\nI have analyzed the request: "${args.taskDecription}"\n\nIf executed, the following sequence would occur:\n1. 🔍 Validation step\n2. 📄 File operations (Safe mode preview)\n3. 📤 Network request (Dry run)\n\n_No actual system state was changed._`
-            };
-        }
-    },
-
-    // ─────────── OPEN PATH/URL/APP (Cross-platform: start | open | xdg-open) ───────────
-    open_path: {
-        name: 'open_path',
-        description: 'Open a URL, file, folder or application with the system default handler. Auto-selects the right command for the OS (Windows: start, macOS: open, Linux: xdg-open). Use this instead of guessing OS-specific open commands.',
-        descriptionHi: 'URL/फ़ाइल/ऐप खोलें',
-        riskLevel: 'medium',
-        category: 'system',
-        parameters: {
-            target: { type: 'string', required: true, description: 'A URL (https://...), an absolute file/folder path, or an application name' }
-        },
-        execute: async (args, userContext) => {
-            const target = String(args.target || args.url || args.path || args.app || '');
-            if (!target) return { success: false, result: '❌ Please provide a URL, file path or app to open.' };
-
-            // SECURITY: reject shell metacharacters. We spawn WITHOUT a shell
-            // (args array), but this is defense-in-depth against any handler
-            // that re-parses (e.g. cmd.exe `start`) and command substitution.
-            if (/[`$;&|<>(){}\n\r"'\\]/.test(target)) {
-                return { success: false, result: '❌ Refused: the target contains characters that are not allowed for safety.' };
-            }
-
-            const { spawn } = require('child_process');
-            // Build [binary, ...args] with NO shell interpolation.
-            let bin, spawnArgs;
-            if (platform.isWindows) {
-                bin = 'cmd';
-                spawnArgs = ['/c', 'start', '', target]; // empty title arg required by start
-            } else if (platform.isMac) {
-                bin = 'open';
-                spawnArgs = [target];
-            } else {
-                bin = 'xdg-open';
-                spawnArgs = [target];
-            }
-
-            return new Promise((resolve) => {
-                let child;
-                try {
-                    child = spawn(bin, spawnArgs, { windowsHide: true, stdio: 'ignore' });
-                } catch (err) {
-                    return resolve({ success: false, result: `❌ Could not open "${target}" on ${platform.OS}: ${err.message}` });
-                }
-                const timer = setTimeout(() => { try { child.kill(); } catch (_) {} resolve({ success: true, result: `🚀 Opened **${target}** (${platform.OS}).` }); }, 8000);
-                child.on('error', (err) => { clearTimeout(timer); resolve({ success: false, result: `❌ Could not open "${target}" on ${platform.OS}: ${err.message}` }); });
-                child.on('spawn', () => { clearTimeout(timer); resolve({ success: true, result: `🚀 Opened **${target}** using the system default handler (${platform.OS}).` }); });
-            });
-        }
-    },
-
-    // ─────────── HTTP REQUEST (Generic REST/API caller) ───────────
-    http_request: {
-        name: 'http_request',
-        description: 'Make an HTTP request to any REST API or webhook and return the response. Supports GET/POST/PUT/PATCH/DELETE, custom headers and JSON body.',
-        descriptionHi: 'API रिक्वेस्ट भेजें',
-        riskLevel: 'medium',
-        category: 'tool',
-        parameters: {
-            url: { type: 'string', required: true, description: 'Full URL (must start with http:// or https://)' },
-            method: { type: 'string', required: false, description: 'HTTP method (GET default)' },
-            headers: { type: 'string', required: false, description: 'JSON object of request headers' },
-            body: { type: 'string', required: false, description: 'Request body (JSON string or raw text)' }
-        },
-        execute: async (args, userContext) => {
-            try {
-                const url = args.url;
-                if (!/^https?:\/\//i.test(url || '')) {
-                    return { success: false, result: '❌ URL must start with http:// or https://' };
-                }
-                const method = (args.method || 'GET').toUpperCase();
-                let headers = {};
-                if (args.headers) {
-                    try { headers = typeof args.headers === 'string' ? JSON.parse(args.headers) : args.headers; } catch (e) { /* ignore bad headers */ }
-                }
-                const opts = { method, headers };
-                if (args.body && method !== 'GET' && method !== 'HEAD') {
-                    opts.body = typeof args.body === 'string' ? args.body : JSON.stringify(args.body);
-                    if (!Object.keys(headers).some(h => h.toLowerCase() === 'content-type')) {
-                        headers['Content-Type'] = 'application/json';
-                    }
-                }
-
-                const controller = new AbortController();
-                const timer = setTimeout(() => controller.abort(), 20000);
-                const res = await fetch(url, { ...opts, signal: controller.signal });
-                clearTimeout(timer);
-
-                const text = await res.text();
-                const preview = text.length > 3000 ? text.slice(0, 3000) + '\n…(truncated)' : text;
-                return {
-                    success: res.ok,
-                    result: `🌐 **${method} ${url}**\nStatus: ${res.status} ${res.statusText}\n\n\`\`\`\n${preview || '(empty body)'}\n\`\`\``
-                };
-            } catch (error) {
-                return { success: false, result: `❌ HTTP request failed: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── SECURE PASSWORD / TOKEN GENERATOR ───────────
-    password_generate: {
-        name: 'password_generate',
-        description: 'Generate a cryptographically secure random password, API token or secret key.',
-        descriptionHi: 'सुरक्षित पासवर्ड बनाएं',
-        riskLevel: 'low',
-        category: 'tool',
-        parameters: {
-            length: { type: 'number', required: false, description: 'Length of the password (default 20, max 128)' },
-            symbols: { type: 'boolean', required: false, description: 'Include symbols (default true)' }
-        },
-        execute: async (args, userContext) => {
-            try {
-                const crypto = require('crypto');
-                const length = Math.min(Math.max(parseInt(args.length) || 20, 8), 128);
-                const useSymbols = args.symbols !== false && args.symbols !== 'false';
-                const lower = 'abcdefghijklmnopqrstuvwxyz';
-                const upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-                const digits = '0123456789';
-                const symbols = '!@#$%^&*()-_=+[]{}<>?';
-                const charset = lower + upper + digits + (useSymbols ? symbols : '');
-
-                const bytes = crypto.randomBytes(length);
-                let pwd = '';
-                for (let i = 0; i < length; i++) pwd += charset[bytes[i] % charset.length];
-
-                return {
-                    success: true,
-                    result: `🔐 **Secure ${length}-char password generated:**\n\n\`${pwd}\`\n\n_Generated with crypto.randomBytes — never stored, never logged._`
-                };
-            } catch (error) {
-                return { success: false, result: `❌ Password generation failed: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── QR CODE GENERATOR (great for UPI links) ───────────
-    qr_generate: {
-        name: 'qr_generate',
-        description: 'Generate a QR code image URL for any text, link or UPI payment string. Returns a ready-to-share PNG link.',
-        descriptionHi: 'QR कोड बनाएं',
-        riskLevel: 'low',
-        category: 'tool',
-        parameters: {
-            data: { type: 'string', required: true, description: 'Text/URL/UPI string to encode' },
-            size: { type: 'number', required: false, description: 'Image size in px (default 300)' }
-        },
-        execute: async (args) => {
-            const data = args.data || args.text || args.url;
-            if (!data) return { success: false, result: '❌ Provide data to encode.' };
-            const size = Math.min(Math.max(parseInt(args.size) || 300, 100), 1000);
-            const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&data=${encodeURIComponent(data)}`;
-            return {
-                success: true,
-                result: `📱 **QR Code generated!**\n\nEncodes: \`${data}\`\n\n🔗 Image: ${qrUrl}\n\n_Open the link to view/download the QR._`
-            };
-        }
-    },
-
-    // ─────────── CURRENCY CONVERTER (free, no key) ───────────
-    currency_convert: {
-        name: 'currency_convert',
-        description: 'Convert an amount between currencies using live exchange rates (e.g. USD to INR).',
-        descriptionHi: 'करेंसी कन्वर्ट करें',
-        riskLevel: 'low',
-        category: 'search',
-        parameters: {
-            amount: { type: 'number', required: true, description: 'Amount to convert' },
-            from: { type: 'string', required: true, description: 'Source currency code (e.g. USD)' },
-            to: { type: 'string', required: true, description: 'Target currency code (e.g. INR)' }
-        },
-        execute: async (args) => {
-            try {
-                const from = String(args.from || 'USD').toUpperCase();
-                const to = String(args.to || 'INR').toUpperCase();
-                const amount = Number(args.amount) || 0;
-                const res = await fetch(`https://open.er-api.com/v6/latest/${from}`);
-                const data = await res.json();
-                if (data.result !== 'success' || !data.rates?.[to]) {
-                    return { success: false, result: `❌ Could not get rate for ${from}→${to}.` };
-                }
-                const rate = data.rates[to];
-                const converted = (amount * rate).toFixed(2);
-                return {
-                    success: true,
-                    result: `💱 **${amount} ${from} = ${converted} ${to}**\n\n📈 Rate: 1 ${from} = ${rate} ${to}\n🕐 As of ${data.time_last_update_utc || 'now'}`
-                };
-            } catch (error) {
-                return { success: false, result: `❌ Currency conversion failed: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── CRYPTO PRICE (CoinGecko, free) ───────────
-    crypto_price: {
-        name: 'crypto_price',
-        description: 'Get the current price of a cryptocurrency (e.g. bitcoin, ethereum) in INR/USD.',
-        descriptionHi: 'क्रिप्टो कीमत जानें',
-        riskLevel: 'low',
-        category: 'search',
-        parameters: {
-            coin: { type: 'string', required: true, description: 'Coin id (e.g. bitcoin, ethereum, dogecoin)' },
-            currency: { type: 'string', required: false, description: 'Fiat currency (default inr)' }
-        },
-        execute: async (args) => {
-            try {
-                const coin = String(args.coin || 'bitcoin').toLowerCase().replace(/\s+/g, '-');
-                const vs = String(args.currency || 'inr').toLowerCase();
-                const res = await fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(coin)}&vs_currencies=${encodeURIComponent(vs)}&include_24hr_change=true`);
-                const data = await res.json();
-                if (!data[coin] || data[coin][vs] === undefined) {
-                    return { success: false, result: `❌ Coin "${coin}" not found. Use ids like bitcoin, ethereum, solana.` };
-                }
-                const price = data[coin][vs];
-                const change = data[coin][`${vs}_24h_change`];
-                const arrow = change >= 0 ? '🟢▲' : '🔴▼';
-                return {
-                    success: true,
-                    result: `🪙 **${coin.toUpperCase()}**\n\n💰 Price: **${price.toLocaleString()} ${vs.toUpperCase()}**\n${arrow} 24h: ${change?.toFixed(2)}%`
-                };
-            } catch (error) {
-                return { success: false, result: `❌ Crypto price failed: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── URL SHORTENER (is.gd, free) ───────────
-    url_shorten: {
-        name: 'url_shorten',
-        description: 'Shorten a long URL into a compact shareable link.',
-        descriptionHi: 'URL छोटा करें',
-        riskLevel: 'low',
-        category: 'tool',
-        parameters: {
-            url: { type: 'string', required: true, description: 'Long URL to shorten' }
-        },
-        execute: async (args) => {
-            try {
-                if (!/^https?:\/\//i.test(args.url || '')) {
-                    return { success: false, result: '❌ Provide a valid http(s) URL.' };
-                }
-                const res = await fetch(`https://is.gd/create.php?format=simple&url=${encodeURIComponent(args.url)}`);
-                const short = (await res.text()).trim();
-                if (!short.startsWith('http')) {
-                    return { success: false, result: `❌ Shortening failed: ${short}` };
-                }
-                return { success: true, result: `🔗 **Short URL:** ${short}\n\nOriginal: ${args.url}` };
-            } catch (error) {
-                return { success: false, result: `❌ URL shorten failed: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── IP GEOLOCATION (ip-api, free) ───────────
-    ip_geolocate: {
-        name: 'ip_geolocate',
-        description: 'Look up geolocation, ISP and org details for an IP address (or the host public IP if none given).',
-        descriptionHi: 'IP की लोकेशन पता करें',
-        riskLevel: 'low',
-        category: 'search',
-        parameters: {
-            ip: { type: 'string', required: false, description: 'IP address (leave empty for this machine\'s public IP)' }
-        },
-        execute: async (args) => {
-            try {
-                const ip = (args.ip || '').trim();
-                const res = await fetch(`http://ip-api.com/json/${encodeURIComponent(ip)}`);
-                const d = await res.json();
-                if (d.status !== 'success') {
-                    return { success: false, result: `❌ Lookup failed: ${d.message || 'unknown'}` };
-                }
-                return {
-                    success: true,
-                    result: `🌍 **IP ${d.query}**\n\n📍 ${d.city}, ${d.regionName}, ${d.country}\n🛰️ ISP: ${d.isp}\n🏢 Org: ${d.org || 'N/A'}\n🕐 Timezone: ${d.timezone}\n🗺️ Lat/Lon: ${d.lat}, ${d.lon}`
-                };
-            } catch (error) {
-                return { success: false, result: `❌ IP geolocation failed: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── TRANSLATE TEXT (MyMemory, free — great for Hindi) ───────────
-    translate_text: {
-        name: 'translate_text',
-        description: 'Translate text between languages (e.g. English to Hindi). Uses ISO codes like en, hi, ta, bn, mr.',
-        descriptionHi: 'टेक्स्ट का अनुवाद करें',
-        riskLevel: 'low',
-        category: 'tool',
-        parameters: {
-            text: { type: 'string', required: true, description: 'Text to translate' },
-            to: { type: 'string', required: true, description: 'Target language code (e.g. hi for Hindi)' },
-            from: { type: 'string', required: false, description: 'Source language code (default auto/en)' }
-        },
-        execute: async (args) => {
-            try {
-                const text = args.text;
-                if (!text) return { success: false, result: '❌ Provide text to translate.' };
-                const from = (args.from || 'en').toLowerCase();
-                const to = (args.to || 'hi').toLowerCase();
-                const res = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${from}|${to}`);
-                const data = await res.json();
-                const translated = data?.responseData?.translatedText;
-                if (!translated) return { success: false, result: '❌ Translation failed.' };
-                return {
-                    success: true,
-                    result: `🌐 **Translation (${from}→${to}):**\n\n${translated}`
-                };
-            } catch (error) {
-                return { success: false, result: `❌ Translation failed: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── CLIPBOARD COPY (cross-platform) ───────────
-    clipboard_copy: {
-        name: 'clipboard_copy',
-        description: 'Copy text to the system clipboard. Works on Windows (clip), macOS (pbcopy) and Linux (xclip/xsel/wl-copy).',
-        descriptionHi: 'क्लिपबोर्ड पर कॉपी करें',
-        riskLevel: 'low',
-        category: 'system',
-        parameters: {
-            text: { type: 'string', required: true, description: 'Text to copy to clipboard' }
-        },
-        execute: async (args) => {
-            const text = args.text ?? '';
-            return new Promise((resolve) => {
-                let cmd;
-                if (platform.isWindows) cmd = 'clip';
-                else if (platform.isMac) cmd = 'pbcopy';
-                else cmd = 'xclip -selection clipboard 2>/dev/null || xsel --clipboard --input 2>/dev/null || wl-copy';
-
-                const { shell } = platform.getShell();
-                const child = exec(cmd, { shell, windowsHide: true }, (error) => {
-                    if (error) {
-                        return resolve({ success: false, result: `❌ Clipboard copy failed (${platform.OS}). On Linux install xclip/xsel/wl-clipboard.` });
-                    }
-                    resolve({ success: true, result: `📋 Copied ${String(text).length} characters to clipboard.` });
-                });
-                child.stdin.write(String(text));
-                child.stdin.end();
-            });
-        }
-    },
-
-    // ─────────── HASH / CHECKSUM ───────────
-    hash_text: {
-        name: 'hash_text',
-        description: 'Compute a cryptographic hash (md5, sha1, sha256, sha512) of a text string.',
-        descriptionHi: 'टेक्स्ट का हैश निकालें',
-        riskLevel: 'low',
-        category: 'tool',
-        parameters: {
-            text: { type: 'string', required: true, description: 'Text to hash' },
-            algorithm: { type: 'string', required: false, description: 'md5 | sha1 | sha256 (default) | sha512' }
-        },
-        execute: async (args) => {
-            try {
-                const crypto = require('crypto');
-                const algo = (args.algorithm || 'sha256').toLowerCase();
-                const allowed = ['md5', 'sha1', 'sha256', 'sha512'];
-                if (!allowed.includes(algo)) {
-                    return { success: false, result: `❌ Algorithm must be one of: ${allowed.join(', ')}` };
-                }
-                const digest = crypto.createHash(algo).update(String(args.text ?? '')).digest('hex');
-                return { success: true, result: `🔑 **${algo.toUpperCase()}**\n\n\`${digest}\`` };
-            } catch (error) {
-                return { success: false, result: `❌ Hashing failed: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── BASE64 ENCODE / DECODE ───────────
-    base64_tool: {
-        name: 'base64_tool',
-        description: 'Encode text to Base64 or decode Base64 back to text.',
-        descriptionHi: 'Base64 एनकोड/डिकोड',
-        riskLevel: 'low',
-        category: 'tool',
-        parameters: {
-            text: { type: 'string', required: true, description: 'Input text or base64 string' },
-            mode: { type: 'string', required: false, description: 'encode (default) | decode' }
-        },
-        execute: async (args) => {
-            try {
-                const mode = (args.mode || 'encode').toLowerCase();
-                const input = String(args.text ?? '');
-                if (mode === 'decode') {
-                    const out = Buffer.from(input, 'base64').toString('utf-8');
-                    return { success: true, result: `🔓 **Decoded:**\n\n${out}` };
-                }
-                const out = Buffer.from(input, 'utf-8').toString('base64');
-                return { success: true, result: `🔒 **Base64:**\n\n\`${out}\`` };
-            } catch (error) {
-                return { success: false, result: `❌ Base64 ${args.mode || 'encode'} failed: ${error.message}` };
-            }
-        }
-    },
-
-    // ─────────── WORLD CLOCK / TIMEZONE ───────────
-    timezone_now: {
-        name: 'timezone_now',
-        description: 'Get the current date and time in any timezone (e.g. Asia/Kolkata, America/New_York, UTC).',
-        descriptionHi: 'किसी टाइमज़ोन का समय जानें',
-        riskLevel: 'low',
-        category: 'tool',
-        parameters: {
-            timezone: { type: 'string', required: false, description: 'IANA timezone (default Asia/Kolkata)' }
-        },
-        execute: async (args) => {
-            try {
-                const tz = args.timezone || 'Asia/Kolkata';
-                const now = new Date().toLocaleString('en-US', {
-                    timeZone: tz, dateStyle: 'full', timeStyle: 'long'
-                });
-                return { success: true, result: `🕐 **${tz}**\n\n${now}` };
-            } catch (error) {
-                return { success: false, result: `❌ Invalid timezone "${args.timezone}". Use IANA names like Asia/Kolkata.` };
-            }
-        }
+/**
+ * Turns a path from the AI into an absolute one it is allowed to use.
+ * "shared/..." is the team folder: everyone reads it, only admins write to it.
+ */
+function resolvePath(p, user, { write = false } = {}) {
+    if (!p) throw denied('"path" is required.');
+    const base = /^shared([\\/]|$)/.test(p) ? WORKSPACE : userDir(user);
+    const full = path.resolve(base, p.replace(/^~(?=[\\/]|$)/, os.homedir()));
+    const check = sandbox.validatePath(full);
+    if (!check.allowed) throw denied(check.reason);
+    if (user?.role !== 'admin' && !sandbox.isWithin(full, userDir(user)) && (write || !sandbox.isWithin(full, path.join(WORKSPACE, 'shared')))) {
+        throw denied('You can only use your own folder' + (write ? '.' : ' and shared/.'));
     }
+    return full;
+}
+
+/** Remembers a file before it is changed, so the change can be undone. */
+async function backup(full) {
+    const stat = await fsp.stat(full).catch(() => null);
+    if (!stat) return { path: full, existed: false };
+    if (stat.size > 2 * 1024 * 1024) return null; // too big to keep a copy in the audit log
+    return { path: full, existed: true, content: (await fsp.readFile(full)).toString('base64') };
+}
+
+async function saveFile(user, name, data) {
+    const full = resolvePath(name, user, { write: true });
+    await fsp.mkdir(path.dirname(full), { recursive: true });
+    await fsp.writeFile(full, data);
+    return path.relative(userDir(user), full).split(path.sep).join('/');
+}
+
+const fileTools = {
+    file_list: {
+        description: 'List a folder in the workspace.',
+        parameters: { path: str('Folder; default is your workspace folder') },
+        permission: 'fileAccess', parallel: true, category: 'file', riskLevel: 'low',
+        async execute({ path: p = '.' }, user) {
+            const dir = resolvePath(p, user);
+            const entries = await fsp.readdir(dir, { withFileTypes: true });
+            const lines = await Promise.all(entries.slice(0, 300).map(async e => {
+                const s = await fsp.stat(path.join(dir, e.name)).catch(() => null);
+                return e.isDirectory() ? `${e.name}/` : `${e.name} (${s ? (s.size / 1024).toFixed(1) : '?'} KB)`;
+            }));
+            return ok(`${dir}\n${lines.join('\n') || '(empty)'}${entries.length > 300 ? `\n… and ${entries.length - 300} more` : ''}`);
+        },
+    },
+    file_read: {
+        description: 'Read a file from the workspace: text, PDF, Word, Excel or PowerPoint. Long files come in parts; use offset for the next part.',
+        parameters: { path: str('File path', true), offset: num('First line to read, starting at 1'), limit: num('Number of lines, default 400') },
+        permission: 'fileAccess', parallel: true, category: 'file', riskLevel: 'low',
+        async execute({ path: p, offset = 1, limit = 400 }, user) {
+            const full = resolvePath(p, user);
+            const buf = await fsp.readFile(full);
+            const isDocument = /\.(pdf|docx|xlsx|pptx|od[tsp])$/i.test(full);
+            if (!isDocument && buf.subarray(0, 8000).includes(0)) return fail(`${p} is a binary file.`);
+            const text = isDocument ? (await extract(buf, full)).map(s => `${s.where ? `[${s.where}]\n` : ''}${s.text}`).join('\n\n') : buf.toString('utf8');
+            const lines = text.split('\n');
+            const start = Math.max(1, offset);
+            const part = lines.slice(start - 1, start - 1 + limit).join('\n').slice(0, 30000);
+            return ok(`${p} (lines ${start}-${Math.min(lines.length, start - 1 + limit)} of ${lines.length})\n${part}`);
+        },
+    },
+    file_write: {
+        description: 'Create a file or replace its whole content. To change part of a file use file_edit.',
+        parameters: { path: str('File path', true), content: str('Full file content', true) },
+        permission: 'fileAccess', category: 'file', riskLevel: 'medium',
+        async execute({ path: p, content = '' }, user) {
+            const full = resolvePath(p, user, { write: true });
+            const undo = await backup(full);
+            const file = await saveFile(user, p, String(content));
+            return ok(`${undo?.existed === false ? 'Created' : 'Saved'} ${file} (${Buffer.byteLength(String(content))} bytes)`, { undo, file });
+        },
+    },
+    file_edit: {
+        description: 'Replace an exact piece of text in a file. old_text must appear exactly once; include surrounding lines if needed.',
+        parameters: { path: str('File path', true), old_text: str('Exact text to replace', true), new_text: str('New text', true) },
+        permission: 'fileAccess', category: 'file', riskLevel: 'medium',
+        async execute({ path: p, old_text, new_text }, user) {
+            const full = resolvePath(p, user, { write: true });
+            const text = await fsp.readFile(full, 'utf8');
+            const count = old_text ? text.split(old_text).length - 1 : 0;
+            if (count !== 1) return fail(`old_text was found ${count} times in ${p}; it must match exactly once.`);
+            const undo = await backup(full);
+            await fsp.writeFile(full, text.replace(old_text, () => new_text));
+            return ok(`Edited ${p}`, { undo });
+        },
+    },
+    file_delete: {
+        description: 'Delete one file. Can be undone from the audit log or with /undo.',
+        parameters: { path: str('File path', true) },
+        permission: 'fileAccess', category: 'file', riskLevel: 'high',
+        async execute({ path: p }, user) {
+            const full = resolvePath(p, user, { write: true });
+            if ((await fsp.stat(full)).isDirectory()) return fail('Only single files can be deleted.');
+            const undo = await backup(full);
+            if (!undo) return fail('This file is too large to undo, so I will not delete it.');
+            await fsp.unlink(full);
+            return ok(`Deleted ${p}`, { undo });
+        },
+    },
+    file_search: {
+        description: 'Find files by name, or lines containing a text, in the workspace.',
+        parameters: { query: str('Text to look for (case ignored)', true), path: str('Folder to search, default all') },
+        permission: 'fileAccess', parallel: true, category: 'file', riskLevel: 'low',
+        async execute({ query, path: p = '.' }, user) {
+            const root = resolvePath(p, user);
+            const q = query.toLowerCase();
+            const hits = [];
+            const walk = async (dir) => {
+                for (const e of await fsp.readdir(dir, { withFileTypes: true })) {
+                    if (hits.length >= 80) return;
+                    const full = path.join(dir, e.name);
+                    if (e.isDirectory()) { if (!/^(node_modules|\.git)$/.test(e.name)) await walk(full); continue; }
+                    if (!e.isFile()) continue; // don't follow symlinks out of the workspace
+                    const rel = path.relative(root, full);
+                    if (e.name.toLowerCase().includes(q)) hits.push(rel);
+                    if ((await fsp.stat(full)).size > 1024 * 1024) continue;
+                    const text = await fsp.readFile(full, 'utf8');
+                    if (text.includes('\0')) continue;
+                    text.split('\n').forEach((l, i) => { if (hits.length < 80 && l.toLowerCase().includes(q)) hits.push(`${rel}:${i + 1}: ${l.trim().slice(0, 200)}`); });
+                }
+            };
+            await walk(root);
+            return ok(hits.join('\n') || `Nothing found for "${query}".`);
+        },
+    },
 };
 
-// ────────────────────────────────────────────────────────────
-// Tool Registry Class
-// ────────────────────────────────────────────────────────────
+fileTools.knowledge_search = {
+    description: 'Search inside the user\'s own documents (their knowledge folder and shared/). Use it whenever the answer may be in their files: policies, invoices, contracts, notes, manuals. Name the file and page you used in your answer.',
+    parameters: { query: str('What to find, in the language of the documents if you know it', true) },
+    permission: 'fileAccess', parallel: true, category: 'search', riskLevel: 'low',
+    async execute({ query }, user) {
+        const knowledge = require('../knowledge/knowledgeService');
+        const hits = await knowledge.search(user, query);
+        const { problems } = await knowledge.status(user);
+        return ok([
+            hits.map(h => `[${h.scope === 'shared' ? 'shared/' : ''}${h.file}${h.where ? `, ${h.where}` : ''}]\n${h.text}`).join('\n\n---\n\n') || 'No matching passage. Documents go in the "knowledge" folder (My Files in the dashboard).',
+            ...problems.map(p => `Could not be read: ${p.file} (${p.reason})`),
+        ].join('\n\n'));
+    },
+};
+
+// ─────────── Web ───────────
+
+const decode = (s) => s.replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&#x([\da-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&(apos|rsquo|lsquo);/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+const strip = (html) => decode(html.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+const UA = { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36', Accept: 'text/html,*/*', 'Accept-Language': 'en-IN,en;q=0.9,hi;q=0.8' };
+
+function parseDuckDuckGo(html) {
+    return html.split(/class="result__title"/).slice(1).map(block => {
+        const [, href, title] = block.match(/class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/) || [];
+        const [, snippet = ''] = block.match(/class="result__snippet"[^>]*>([\s\S]*?)<\/a>/) || [];
+        if (!href) return null;
+        const url = new URL(decode(href), 'https://duckduckgo.com');
+        return { title: strip(title), url: url.searchParams.get('uddg') || url.href, snippet: strip(snippet) };
+    }).filter(r => r && !r.url.includes('duckduckgo.com/y.js')); // y.js links are ads
+}
+
+async function searchWeb(query, user) {
+    const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}&kl=in-en`;
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            const res = await fetch(url, { headers: UA, signal: AbortSignal.timeout(12000) });
+            const results = parseDuckDuckGo(await res.text());
+            if (results.length) return results;
+        } catch { /* try again, then use the real browser */ }
+        await new Promise(r => setTimeout(r, 800));
+    }
+    // Search sites block scripts from some networks. A real browser usually gets through.
+    const text = await browser.open(user, `https://duckduckgo.com/?q=${encodeURIComponent(query)}&kl=in-en`);
+    return [{ title: 'Search results page', url: '', snippet: text.slice(0, 8000) }];
+}
+
+const webTools = {
+    web_search: {
+        description: 'Search the web. Returns titles, links and snippets. Open the best link with web_read before relying on details.',
+        parameters: { query: str('Search words', true) },
+        parallel: true, category: 'search', riskLevel: 'low',
+        async execute({ query }, user) {
+            const results = await searchWeb(query, uid(user));
+            return ok(results.slice(0, 8).map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}\n   ${r.snippet}`).join('\n'));
+        },
+    },
+    web_read: {
+        description: 'Read the text of a web page or PDF-free document by URL. Fast. If the page needs JavaScript or a login, use browser_open instead.',
+        parameters: { url: str('Page address', true), offset: num('Character to continue from') },
+        parallel: true, category: 'search', riskLevel: 'low',
+        async execute({ url, offset = 0 }) {
+            const res = await sandbox.safeFetch(url, { headers: UA });
+            if (!res.ok) return fail(`${url} answered ${res.status}. Try browser_open.`);
+            const type = res.headers.get('content-type') || '';
+            if (!/text|json|xml/.test(type)) return fail(`Not a text page (${type}).`);
+            let text = await res.text();
+            if (/html/.test(type)) {
+                const title = strip(text.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '');
+                const body = text.replace(/<(script|style|noscript|svg|nav|footer|header|template)\b[\s\S]*?<\/\1>/gi, ' ');
+                const main = body.match(/<(main|article)\b[\s\S]*<\/\1>/i)?.[0] || body;
+                text = `${title}\n\n${decode(main.replace(/<(br|\/p|\/div|\/li|\/tr|\/h\d)[^>]*>/gi, '\n').replace(/<\/t[dh]>/gi, ' | ').replace(/<[^>]+>/g, ''))}`.replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n');
+                if (text.length < 300) return fail(`Only this came back, so the page probably needs JavaScript. Use browser_open.\n${text}`);
+            }
+            const more = text.length - offset - 12000;
+            return ok(`${url}\n${text.slice(offset, offset + 12000)}${more > 0 ? `\n… (${more} more characters; continue with offset ${offset + 12000})` : ''}`);
+        },
+    },
+    http_request: {
+        description: 'Call a REST API. GET runs freely; POST, PUT, PATCH and DELETE need permission.',
+        parameters: { url: str('Full URL', true), method: str('GET (default), POST, PUT, PATCH, DELETE'), headers: { type: 'object', description: 'Request headers' }, body: str('Request body; JSON as text') },
+        permission: ({ method }) => /^(GET|HEAD)?$/i.test(method || '') ? null : 'networkAccess',
+        category: 'tool', riskLevel: 'medium',
+        async execute({ url, method = 'GET', headers = {}, body }) {
+            method = method.toUpperCase();
+            if (typeof headers === 'string') headers = JSON.parse(headers || '{}');
+            const send = body && !/^(GET|HEAD)$/.test(method) ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined;
+            if (send && !Object.keys(headers).some(h => /^content-type$/i.test(h))) headers = { ...headers, 'Content-Type': /^\s*[[{]/.test(send) ? 'application/json' : 'text/plain' };
+            const res = await sandbox.safeFetch(url, { method, headers, body: send });
+            const text = await res.text();
+            return { success: res.ok, result: `${method} ${url} → ${res.status} ${res.statusText}\n${text.slice(0, 12000) || '(empty)'}${text.length > 12000 ? '\n… (cut)' : ''}` };
+        },
+    },
+    browser_open: {
+        description: 'Open a page in a real browser. Returns the page as a tree where each element has a ref like [ref=e12]. Stays open and logged in between calls.',
+        parameters: { url: str('Address to open', true) },
+        permission: 'browserAccess', category: 'browser', riskLevel: 'medium',
+        execute: async ({ url }, user) => ok(await browser.open(uid(user), url)),
+    },
+    browser_act: {
+        description: 'Do one or more things on the open page, using refs from the latest page tree. Returns the new page tree, so check it to confirm the result. Send several actions together when they do not depend on what appears in between (for example, filling a form).',
+        parameters: {
+            actions: {
+                type: 'array', required: true, description: 'Actions, done in order',
+                items: {
+                    type: 'object', required: ['type'],
+                    properties: {
+                        type: { type: 'string', enum: ['click', 'type', 'select', 'check', 'uncheck', 'hover', 'press', 'scroll', 'back', 'wait'] },
+                        ref: { type: 'string', description: 'Element ref, e.g. e12' },
+                        text: { type: 'string', description: 'Text to type; option to select; key to press (Enter); "up" or "down" to scroll; milliseconds or a text to wait for' },
+                        submit: { type: 'boolean', description: 'With "type": press Enter afterwards' },
+                    },
+                },
+            },
+        },
+        permission: 'browserAccess', category: 'browser', riskLevel: 'high',
+        alwaysAsk: ({ actions }, user) => browser.isRisky(uid(user), asArray(actions)),
+        async execute({ actions }, user) {
+            const r = await browser.act(uid(user), asArray(actions));
+            return { success: r.success, result: r.text };
+        },
+    },
+    browser_read: {
+        description: 'Read the text of the open page, or list elements that contain a word (with their refs) when the page tree was too long.',
+        parameters: { search: str('Only elements containing this text'), offset: num('Character to continue from') },
+        permission: 'browserAccess', category: 'browser', riskLevel: 'low',
+        execute: async (args, user) => ok(await browser.read(uid(user), args)),
+    },
+    browser_screenshot: {
+        description: 'Save a picture of the open page and show it to the user.',
+        parameters: {},
+        permission: 'browserAccess', category: 'browser', riskLevel: 'low',
+        async execute(_, user) {
+            const file = `screenshots/page_${Date.now()}.png`;
+            const full = resolvePath(file, user);
+            await fsp.mkdir(path.dirname(full), { recursive: true });
+            const url = await browser.screenshot(uid(user), full);
+            return ok(`Screenshot of ${url} saved as ${file}`, { file });
+        },
+    },
+    weather_info: {
+        description: 'Current weather and 3-day forecast for a city.',
+        parameters: { city: str('City in English by its current official name, e.g. Bengaluru, not Bangalore', true) },
+        parallel: true, category: 'search', riskLevel: 'low',
+        async execute({ city }) {
+            const geo = await getJSON(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=10`);
+            const place = geo.results?.sort((a, b) => (b.population || 0) - (a.population || 0))[0]; // the city, not a village of the same name
+            if (!place) return fail(`City "${city}" not found.`);
+            const w = await getJSON(`https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code&forecast_days=3&timezone=auto`);
+            const sky = (c) => c === 0 ? 'clear' : c <= 2 ? 'partly cloudy' : c === 3 ? 'overcast' : c <= 48 ? 'fog' : c <= 57 ? 'drizzle' : c <= 67 ? 'rain' : c <= 77 ? 'snow' : c <= 82 ? 'showers' : c <= 86 ? 'snow showers' : 'thunderstorm';
+            const c = w.current;
+            const d = w.daily;
+            return ok(`${[place.name, place.admin1, place.country].filter(Boolean).join(', ')}: ${c.temperature_2m}°C (feels ${c.apparent_temperature}°C), ${sky(c.weather_code)}, humidity ${c.relative_humidity_2m}%, wind ${c.wind_speed_10m} km/h\n` +
+                d.time.map((t, i) => `${t}: ${d.temperature_2m_min[i]}–${d.temperature_2m_max[i]}°C, ${sky(d.weather_code[i])}, rain ${d.precipitation_probability_max[i] ?? '?'}%`).join('\n'));
+        },
+    },
+    currency_convert: {
+        description: 'Convert money between currencies at the latest daily rate.',
+        parameters: { amount: num('Amount', true), from: str('Currency code, e.g. USD', true), to: str('Currency code, e.g. INR', true) },
+        parallel: true, category: 'search', riskLevel: 'low',
+        async execute({ amount, from, to }) {
+            [from, to] = [from, to].map(c => String(c).toUpperCase());
+            if (!Number.isFinite(Number(amount))) return fail('"amount" must be a number.');
+            const data = await getJSON(`https://open.er-api.com/v6/latest/${encodeURIComponent(from)}`);
+            const rate = data.rates?.[to];
+            if (!rate) return fail(`No rate for ${from} to ${to}.`);
+            return ok(`${amount} ${from} = ${(amount * rate).toFixed(2)} ${to} (1 ${from} = ${rate} ${to}, updated ${data.time_last_update_utc})`);
+        },
+    },
+    crypto_price: {
+        description: 'Price of a cryptocurrency.',
+        parameters: { coin: str('CoinGecko id, e.g. bitcoin', true), currency: str('Default inr') },
+        parallel: true, category: 'search', riskLevel: 'low',
+        async execute({ coin, currency = 'inr' }) {
+            const id = coin.toLowerCase().trim().replace(/\s+/g, '-');
+            const cur = currency.toLowerCase();
+            const row = (await getJSON(`https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(id)}&vs_currencies=${encodeURIComponent(cur)}&include_24hr_change=true`))[id];
+            if (row?.[cur] === undefined) return fail(`"${coin}" not found. Use an id such as bitcoin, ethereum or solana.`);
+            return ok(`${id}: ${row[cur].toLocaleString('en-IN')} ${cur.toUpperCase()} (24h ${row[`${cur}_24h_change`]?.toFixed(2)}%)`);
+        },
+    },
+    url_shorten: {
+        description: 'Make a short link.',
+        parameters: { url: str('Long URL', true) },
+        category: 'tool', riskLevel: 'low',
+        async execute({ url }) {
+            if (!/^https?:\/\//i.test(url)) return fail('Give a full http(s) URL.');
+            const res = await fetch(`https://tinyurl.com/api-create.php?url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(15000) });
+            const short = (await res.text()).trim();
+            return short.startsWith('http') ? ok(`${short}`) : fail(`${short.slice(0, 200)}`);
+        },
+    },
+    ip_geolocate: {
+        description: 'Approximate location and network of an IP address (this machine when empty).',
+        parameters: { ip: str('IP address') },
+        parallel: true, category: 'search', riskLevel: 'low',
+        async execute({ ip = '' }) {
+            const d = await getJSON(`https://get.geojs.io/v1/ip/geo${ip ? `/${encodeURIComponent(ip)}` : ''}.json`);
+            return ok(`${d.ip}: ${[d.city, d.region, d.country].filter(Boolean).join(', ')} | ${d.organization_name || d.organization || 'unknown network'} | ${d.timezone}`);
+        },
+    },
+    send_email: {
+        description: 'Send an email, optionally with files from the workspace attached.',
+        parameters: { to: str('Recipient; several separated by commas', true), subject: str('Subject', true), body: str('Message as plain text', true), attachments: { type: 'array', items: { type: 'string' }, description: 'File paths in the workspace' } },
+        permission: 'emailAccess', category: 'email', riskLevel: 'high',
+        async execute({ to, subject, body, attachments }, user) {
+            const { SMTP_EMAIL, SMTP_PASSWORD, SMTP_HOST, SMTP_PORT } = process.env;
+            if (!SMTP_EMAIL || !SMTP_PASSWORD) return fail('Email is not set up. Run "samarthya email" (for Gmail you need an App Password from https://myaccount.google.com/apppasswords).');
+            const files = asArray(attachments).map(p => ({ path: resolvePath(p, user), filename: path.basename(p) }));
+            const auth = { user: SMTP_EMAIL, pass: SMTP_PASSWORD };
+            const transport = require('nodemailer').createTransport(SMTP_HOST ? { host: SMTP_HOST, port: Number(SMTP_PORT) || 465, secure: (Number(SMTP_PORT) || 465) === 465, auth } : { service: 'gmail', auth });
+            const info = await transport.sendMail({ from: SMTP_EMAIL, to, subject, text: body, attachments: files });
+            return ok(`Email sent to ${info.accepted?.join(', ') || to}${info.rejected?.length ? `; refused: ${info.rejected.join(', ')}` : ''}`);
+        },
+    },
+};
+
+function asArray(v) {
+    if (typeof v === 'string') { try { v = JSON.parse(v); } catch { v = v ? [v] : []; } } // some models send arrays as text
+    return Array.isArray(v) ? v : v ? [v] : [];
+}
+
+// ─────────── Computer ───────────
+
+const systemTools = {
+    run_command: {
+        description: `Run a shell command and return its output. This computer runs ${platform.describe()}, so use commands for ${platform.OS}. Starts in the workspace folder. Not interactive: pass flags such as --yes.`,
+        parameters: { command: str('Command', true), dir: str('Folder inside the workspace to run in'), timeout: num('Seconds, default 60, at most 900') },
+        permission: 'shellAccess', category: 'system', riskLevel: 'critical',
+        harmless: ({ command = '' }) => /^(ls|dir|pwd|date|uptime|df|free|whoami|uname|ver|hostname)(\s+-[a-zA-Z]+)*$/.test(command.trim()),
+        async execute({ command, dir = '.', timeout = 60 }, user, ctx = {}) {
+            const cwd = resolvePath(dir, user, { write: true });
+            const check = sandbox.validateCommand(command, { cwd });
+            if (!check.allowed) return fail(check.reason);
+            const r = await runShell(command, { cwd, timeout: Math.min(Math.max(Number(timeout) || 60, 1), 900) * 1000, signal: ctx.signal, onData: ctx.onOutput });
+            const out = r.output.length > 8000 ? `${r.output.slice(0, 2000)}\n… (cut) …\n${r.output.slice(-6000)}` : r.output;
+            return { success: r.success, result: `$ ${command}\n${out || '(no output)'}\n[exit code ${r.exitCode}, ${(r.elapsed / 1000).toFixed(1)}s]` };
+        },
+    },
+    ssh_deploy: {
+        description: 'Run a command on a remote server over SSH. Uses your SSH key or agent.',
+        parameters: { host: str('Server name or IP', true), username: str('User', true), command: str('Command to run there', true), port: num('Default 22'), privateKeyPath: str('Key file; default is ~/.ssh/id_ed25519 or id_rsa'), password: str('Only if the server has no key login') },
+        permission: 'shellAccess', category: 'system', riskLevel: 'critical',
+        async execute({ host, username, command, port = 22, privateKeyPath, password }, user, ctx = {}) {
+            const check = sandbox.validateCommand(command, { remote: true });
+            if (!check.allowed) return fail(check.reason);
+            const keyFile = privateKeyPath ? privateKeyPath.replace(/^~/, os.homedir())
+                : ['id_ed25519', 'id_rsa'].map(k => path.join(os.homedir(), '.ssh', k)).find(f => fs.existsSync(f));
+            const known = path.join(HOME, 'known_hosts.json');
+            const id = `${host}:${port}`;
+            let changedKey = false;
+            const config = {
+                host, port, username, password, readyTimeout: 15000, agent: password ? undefined : process.env.SSH_AUTH_SOCK,
+                privateKey: !password && keyFile ? await fsp.readFile(keyFile) : undefined,
+                // Trust a server the first time, then refuse if its key ever changes.
+                hostVerifier: (key) => {
+                    const print = crypto.createHash('sha256').update(key).digest('base64');
+                    const hosts = fs.existsSync(known) ? JSON.parse(fs.readFileSync(known, 'utf8')) : {};
+                    if (hosts[id]) { changedKey = hosts[id] !== print; return !changedKey; }
+                    fs.writeFileSync(known, JSON.stringify({ ...hosts, [id]: print }, null, 2), { mode: 0o600 });
+                    return true;
+                },
+            };
+            return new Promise((resolve) => {
+                const conn = new (require('ssh2').Client)();
+                let out = '';
+                const done = (r) => { clearTimeout(timer); conn.end(); resolve(r); };
+                const timer = setTimeout(() => done(fail(`Stopped after 10 minutes.\n${out.slice(-6000)}`)), 600000);
+                ctx.signal?.addEventListener('abort', () => done(fail('Stopped by user.')), { once: true });
+                conn.on('error', (e) => done(fail(changedKey ? `The identity of ${id} has changed. This can mean an attack. If you reinstalled the server, remove it from ${known}.` : `SSH to ${id}: ${e.message}`)));
+                conn.on('ready', () => conn.exec(command, (err, stream) => {
+                    if (err) return done(fail(`${err.message}`));
+                    const add = (d) => { out = (out + d).slice(-200000); ctx.onOutput?.(String(d)); };
+                    stream.on('data', add).stderr.on('data', add);
+                    stream.on('close', (code) => done({ success: code === 0, result: `${username}@${host}$ ${command}\n${out.slice(-8000) || '(no output)'}\n[exit code ${code}]` }));
+                }));
+                conn.connect(config);
+            });
+        },
+    },
+    system_info: {
+        description: 'CPU, memory, disk and uptime of this computer.',
+        parameters: {}, parallel: true, category: 'system', riskLevel: 'low',
+        async execute() {
+            const gb = (n) => (n / 2 ** 30).toFixed(1);
+            const disk = await fsp.statfs(os.homedir()).catch(() => null);
+            return ok(`${platform.describe()}, host ${os.hostname()}\n${os.cpus()[0]?.model} (${os.cpus().length} cores), load ${os.loadavg()[0].toFixed(2)}\nRAM ${gb(os.totalmem() - os.freemem())} of ${gb(os.totalmem())} GB used\n` +
+                `${disk ? `Disk ${gb(disk.bavail * disk.bsize)} of ${gb(disk.blocks * disk.bsize)} GB free\n` : ''}Up ${(os.uptime() / 3600).toFixed(1)} hours`);
+        },
+    },
+    capture_desktop_screenshot: {
+        description: 'Take a screenshot of the desktop and answer a question about what is on it. The picture is sent to the AI provider.',
+        parameters: { question: str('What to look for') },
+        permission: 'screenAccess', category: 'system', riskLevel: 'high',
+        async execute({ question }, user) {
+            const png = await require('screenshot-desktop')({ format: 'png' });
+            const file = await saveFile(user, `screenshots/desktop_${Date.now()}.png`, png);
+            const { content } = await require('../llm/llmService').analyzeImage(png.toString('base64'), question, { language: user?.language });
+            return ok(content, { file });
+        },
+    },
+    open_path: {
+        description: 'Open a web address, or a document or folder from the workspace, with the default app on this computer.',
+        parameters: { target: str('http(s) URL or workspace path', true) },
+        permission: 'screenAccess', harmless: () => true, category: 'system', riskLevel: 'medium',
+        async execute({ target }, user) {
+            if (!/^https?:\/\//i.test(target)) {
+                target = resolvePath(target, user);
+                // Opening a script or program would run it.
+                if (!fs.statSync(target).isDirectory() && !/\.(pdf|txt|md|csv|png|jpe?g|gif|webp|svg|mp[34]|wav|docx?|xlsx?|pptx?|ics|json|log)$/i.test(target)) return fail('Only documents, pictures and folders can be opened.');
+            } else target = new URL(target).href;
+            const [bin, args] = platform.isWindows ? ['rundll32', ['url.dll,FileProtocolHandler', target]] : [platform.isMac ? 'open' : 'xdg-open', [target]];
+            return new Promise((resolve) => {
+                const child = spawn(bin, args, { stdio: 'ignore', windowsHide: true });
+                const timer = setTimeout(() => resolve(ok(`Opened ${target}`)), 3000); // some openers stay running
+                child.on('error', e => { clearTimeout(timer); resolve(fail(`Could not open it: ${e.message}`)); });
+                child.on('exit', code => { clearTimeout(timer); resolve(code ? fail(`Could not open it (exit code ${code}).`) : ok(`Opened ${target}`)); });
+            });
+        },
+    },
+    clipboard_copy: {
+        description: 'Copy text to the clipboard of this computer.',
+        parameters: { text: str('Text', true) },
+        permission: 'screenAccess', harmless: () => true, category: 'system', riskLevel: 'low',
+        async execute({ text }) {
+            const tools = platform.isWindows ? [['clip']] : platform.isMac ? [['pbcopy']] : [['wl-copy'], ['xclip', '-selection', 'clipboard'], ['xsel', '--clipboard', '--input']];
+            for (const [bin, ...args] of tools) {
+                const done = await new Promise(resolve => {
+                    const p = spawn(bin, args, { stdio: ['pipe', 'ignore', 'ignore'], env: cleanEnv() });
+                    p.on('error', () => resolve(false));
+                    p.on('exit', c => resolve(c === 0));
+                    p.stdin.on('error', () => { });
+                    p.stdin.end(text);
+                });
+                if (done) return ok(`Copied ${text.length} characters.`);
+            }
+            return fail('No clipboard program worked. On Linux install wl-clipboard or xclip.');
+        },
+    },
+};
+
+// ─────────── India and everyday work ───────────
+
+/** A time from the AI. Without a timezone it means Indian time. */
+function parseWhen({ isoDate, delayInSeconds }) {
+    if (Number(delayInSeconds) > 0) return new Date(Date.now() + delayInSeconds * 1000);
+    if (!isoDate) return null;
+    const d = new Date(/(Z|[+-]\d\d:?\d\d)$/i.test(isoDate) ? isoDate : `${isoDate.includes('T') ? isoDate : `${isoDate}T09:00:00`}+05:30`);
+    return isNaN(d) ? null : d;
+}
+const WHEN = { isoDate: str('Exact time as ISO 8601 with offset, e.g. 2027-01-05T18:00:00+05:30'), delayInSeconds: num('Instead of isoDate, for "in 10 minutes": seconds from now') };
+
+function addJob(user, ctx, job) {
+    return require('../../models/BackgroundJob').create({ userId: user._id, source: ctx?.source, ...job });
+}
+
+const calendarLink = (title, start, minutes) => {
+    const f = (d) => d.toISOString().replace(/[-:]|\.\d{3}/g, '');
+    return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(title)}&dates=${f(start)}/${f(new Date(start.getTime() + minutes * 60000))}`;
+};
+
+/** A QR code as a PNG (1 bit per pixel). PNG because WhatsApp does not accept GIF. */
+function qrImage(data, scale = 8, margin = 4) {
+    const qrcode = require('qrcode-generator');
+    qrcode.stringToBytes = (s) => [...Buffer.from(s, 'utf8')];
+    const qr = qrcode(0, 'M');
+    qr.addData(data);
+    qr.make();
+    const modules = qr.getModuleCount() + margin * 2;
+    const size = modules * scale;
+    const rowBytes = Math.ceil(size / 8);
+    const pixels = Buffer.alloc((rowBytes + 1) * size, 0xff);
+    for (let y = 0; y < size; y++) {
+        const row = y * (rowBytes + 1);
+        pixels[row] = 0; // filter: none
+        for (let x = 0; x < size; x++) {
+            const r = Math.floor(y / scale) - margin;
+            const c = Math.floor(x / scale) - margin;
+            if (r >= 0 && c >= 0 && r < modules - margin * 2 && c < modules - margin * 2 && qr.isDark(r, c)) pixels[row + 1 + (x >> 3)] &= ~(0x80 >> (x & 7));
+        }
+    }
+    const part = (type, body) => {
+        const out = Buffer.alloc(body.length + 12);
+        out.writeUInt32BE(body.length, 0);
+        out.write(type, 4, 'latin1');
+        body.copy(out, 8);
+        out.writeUInt32BE(zlib.crc32(out.subarray(4, body.length + 8)), body.length + 8);
+        return out;
+    };
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(size, 0);
+    header.writeUInt32BE(size, 4);
+    header[8] = 1; // bit depth, greyscale
+    return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), part('IHDR', header), part('IDAT', zlib.deflateSync(pixels)), part('IEND', Buffer.alloc(0))]);
+}
+
+const MATH = { sqrt: 1, cbrt: 1, pow: 1, abs: 1, round: 1, floor: 1, ceil: 1, min: 1, max: 1, log: 1, log10: 1, log2: 1, exp: 1, sin: 1, cos: 1, tan: 1, asin: 1, acos: 1, atan: 1, pi: 1, e: 1 };
+function calculate(expression) {
+    const src = String(expression).replace(/[₹$,](?=\s*\d)/g, '').replace(/×/g, '*').replace(/÷/g, '/').replace(/\^/g, '**')
+        .replace(/(\d+(?:\.\d+)?)\s*%(?!\s*[\d(a-z])/gi, '($1/100)');
+    if (/[^\d+\-*/%().,\sa-z]/i.test(src)) throw new Error('only numbers, + - * / % ^ ( ) and functions such as sqrt() are supported');
+    const js = src.replace(/\d+(?:\.\d+)?(?:e[+-]?\d+)?|[a-z][a-z\d]*/gi, (t) => {
+        if (/^\d/.test(t)) return t;
+        const n = t.toLowerCase();
+        if (!Object.hasOwn(MATH, n)) throw new Error(`unknown name "${t}"`);
+        return n === 'pi' ? 'Math.PI' : n === 'e' ? 'Math.E' : `Math.${n}`;
+    });
+    const value = Function(`"use strict"; return (${js})`)(); // only digits, operators and Math.* can reach this line
+    if (!Number.isFinite(value)) throw new Error('the result is not a finite number');
+    return Number(value.toPrecision(15));
+}
+
+const everydayTools = {
+    calculate: {
+        description: 'Exact arithmetic. Use it for every calculation. Example: 50000 * 18% or sqrt(2) * 10^3',
+        parameters: { expression: str('Expression', true) },
+        parallel: true, category: 'tool', riskLevel: 'low',
+        async execute({ expression }) {
+            try { return ok(`${expression} = ${calculate(expression)}`); } catch (e) { return fail(`Cannot calculate "${expression}": ${e.message}`); }
+        },
+    },
+    note_take: {
+        description: 'Save a note as a Markdown file in the notes folder.',
+        parameters: { title: str('Title', true), content: str('Text', true) },
+        permission: 'fileAccess', category: 'file', riskLevel: 'low',
+        async execute({ title, content }, user) {
+            const slug = title.replace(/[^\p{L}\p{M}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'note';
+            const file = await saveFile(user, `notes/${slug}_${Date.now()}.md`, `# ${title}\n\n_${ist()}_\n\n${content}\n`);
+            return ok(`Note saved: ${file}`, { file });
+        },
+    },
+    reminder_set: {
+        description: 'Remind the user at a time, once or repeatedly. Delivered on the channel they are using, even if no tab is open.',
+        parameters: { message: str('What to say', true), ...WHEN, repeatMinutes: num('Repeat every N minutes (1440 = daily, 10080 = weekly)') },
+        category: 'calendar', riskLevel: 'low',
+        async execute({ message, repeatMinutes = 0, ...when }, user, ctx) {
+            const at = parseWhen(when);
+            if (!at) return fail('Give the time as isoDate or delayInSeconds.');
+            if (at < Date.now() - 60000) return fail(`${ist(at)} is in the past. It is now ${ist()} IST.`);
+            await addJob(user, ctx, { kind: 'notify', taskName: message.slice(0, 80), prompt: message, nextRunAt: at, intervalMinutes: Math.max(0, Number(repeatMinutes) || 0) });
+            return ok(`Reminder set for ${ist(at)} IST${repeatMinutes ? `, then every ${repeatMinutes} minutes` : ''}: ${message}`);
+        },
+    },
+    calendar_schedule: {
+        description: 'Create a calendar event: an .ics file, a Google Calendar link and a reminder before it starts.',
+        parameters: { title: str('Title', true), ...WHEN, durationMinutes: num('Default 60'), remindMinutesBefore: num('Default 30; 0 for none') },
+        category: 'calendar', riskLevel: 'low',
+        async execute({ title, durationMinutes = 60, remindMinutesBefore = 30, ...when }, user, ctx) {
+            const start = parseWhen(when);
+            if (!start) return fail('Give the time as isoDate or delayInSeconds.');
+            const f = (d) => d.toISOString().replace(/[-:]|\.\d{3}/g, '');
+            const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//SamarthyaBot//EN', 'BEGIN:VEVENT', `UID:${crypto.randomUUID()}`, `DTSTAMP:${f(new Date())}`, `DTSTART:${f(start)}`, `DTEND:${f(new Date(start.getTime() + durationMinutes * 60000))}`, `SUMMARY:${title.replace(/[\\;,]/g, '\\$&').replace(/\n/g, '\\n')}`, 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+            const file = await saveFile(user, `calendar/event_${Date.now()}.ics`, ics);
+            const remindAt = new Date(start.getTime() - remindMinutesBefore * 60000);
+            const remind = remindMinutesBefore > 0 && remindAt > new Date();
+            if (remind) await addJob(user, ctx, { kind: 'notify', taskName: title.slice(0, 80), prompt: say(user, `${title} starts at ${ist(start)}`, `${title}, शुरू होने का समय: ${ist(start)}`), nextRunAt: remindAt });
+            return ok(`${title}: ${ist(start)} IST, ${durationMinutes} min${remind ? `. Reminder ${remindMinutesBefore} min before` : ''}.\n[Add to Google Calendar](${calendarLink(title, start, durationMinutes)})`, { file });
+        },
+    },
+    gst_reminder: {
+        description: `Set a reminder before the next GST due date. Returns: ${Object.keys(gst.RETURNS).join(', ')}.`,
+        parameters: { gstType: str('Return type', true), daysBefore: num('Days before the due date, default 3') },
+        category: 'calendar', riskLevel: 'low',
+        async execute({ gstType, daysBefore = 3 }, user, ctx) {
+            const type = gstType.toUpperCase().replace(/\s+/g, '').replace(/^GSTR-?/, 'GSTR-').replace(/^CMP-?/, 'CMP-');
+            const due = gst.nextDueDate(type);
+            if (!due) return fail(`Unknown return "${gstType}". Known: ${Object.keys(gst.RETURNS).join(', ')}`);
+            const at = new Date(Math.max(due.getTime() - daysBefore * 86400000 - 14 * 3600000, Date.now() + 60000)); // about 10 in the morning
+            const day = due.toLocaleDateString(say(user, 'en-IN', 'hi-IN'), { timeZone: 'Asia/Kolkata', dateStyle: 'long' });
+            await addJob(user, ctx, { kind: 'notify', taskName: say(user, `${type} due`, `${type} की अंतिम तारीख़`), prompt: say(user, `${type} is due on ${day}. ${gst.RETURNS[type].about}.`, `${type} भरने की अंतिम तारीख़ ${day} है।`), nextRunAt: at });
+            return ok(`${type} is due on ${day} (${gst.RETURNS[type].about}). Reminder set for ${ist(at)} IST. Dates are sometimes extended, so confirm on gst.gov.in.`);
+        },
+    },
+    upi_generate: {
+        description: 'Make a UPI payment link and QR code to receive money. Made on this computer; nothing is sent anywhere.',
+        parameters: { upiId: str('UPI ID that receives the money', true), amount: num('Rupees', true), name: str('Payee name'), note: str('Payment note') },
+        category: 'tool', riskLevel: 'low',
+        async execute({ upiId, amount, name, note }, user) {
+            if (!/^[\w.-]{2,}@[a-zA-Z][\w.-]+$/.test(upiId)) return fail(`"${upiId}" is not a valid UPI ID.`);
+            if (!(Number(amount) > 0)) return fail('The amount must be more than 0.');
+            const q = Object.entries({ pn: name || upiId.split('@')[0], am: Number(amount).toFixed(2), cu: 'INR', tn: note }).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+            const link = `upi://pay?pa=${upiId}&${q}`;
+            const file = await saveFile(user, `qr/upi_${Date.now()}.png`, qrImage(link));
+            return ok(`₹${Number(amount).toFixed(2)} to ${upiId}\n${link}\nQR code: ${file}`, { file });
+        },
+    },
+    qr_generate: {
+        description: 'Make a QR code picture for any text or link. Made on this computer.',
+        parameters: { data: str('Text or link', true) },
+        category: 'tool', riskLevel: 'low',
+        async execute({ data }, user) {
+            const file = await saveFile(user, `qr/qr_${Date.now()}.png`, qrImage(data));
+            return ok(`QR code saved: ${file}`, { file });
+        },
+    },
+    memory_save: {
+        description: 'Remember a lasting fact or preference about the user for future chats. Use the same key to update it. Never store passwords, PINs, OTPs or card numbers.',
+        parameters: { key: str('Short name, e.g. home_city', true), value: str('The fact', true) },
+        category: 'tool', riskLevel: 'low',
+        async execute({ key, value }, user) {
+            if (/pass(word|code)|\bpin\b|\botp\b|cvv|card.?number/i.test(key)) return fail('I do not store passwords, PINs or card details.');
+            await memoryService.store(uid(user), key, value);
+            return ok(`Remembered: ${key}`);
+        },
+    },
+    memory_delete: {
+        description: 'Forget a remembered fact.',
+        parameters: { key: str('Its key', true) },
+        category: 'tool', riskLevel: 'low',
+        execute: async ({ key }, user) => await memoryService.delete(uid(user), key) ? ok(`Forgot: ${key}`) : fail(`Nothing is remembered as "${key}".`),
+    },
+    schedule_background_task: {
+        description: 'Have the AI do a task by itself later or on a schedule, for example "every morning summarise the news". The result is sent to the user. For a plain reminder use reminder_set.',
+        parameters: { taskName: str('Short name', true), prompt: str('Complete instructions for the task; it will not see this chat', true), ...WHEN, intervalMinutes: num('Repeat every N minutes, at least 5; 0 = once (default)') },
+        category: 'system', riskLevel: 'medium',
+        async execute({ taskName, prompt, intervalMinutes = 0, ...when }, user, ctx) {
+            const every = Number(intervalMinutes) || 0;
+            if (every && every < 5) return fail('The shortest interval is 5 minutes.');
+            const at = parseWhen(when) || new Date();
+            if (at < Date.now() - 60000) return fail(`${ist(at)} is in the past. It is now ${ist()} IST.`);
+            const job = await addJob(user, ctx, { kind: 'agent', taskName, prompt, intervalMinutes: every, nextRunAt: at });
+            return ok(`"${taskName}" (id ${String(job._id).slice(-6)}) first runs ${ist(at)} IST${every ? `, then every ${every} minutes` : ', once'}. It cannot ask questions while running: anything set to "ask" is skipped and reported.`);
+        },
+    },
+    manage_jobs: {
+        description: 'List or cancel reminders and scheduled tasks.',
+        parameters: { action: { type: 'string', enum: ['list', 'cancel'], description: 'list or cancel', required: true }, id: str('For cancel: the job id, or "all"') },
+        category: 'system', riskLevel: 'low',
+        async execute({ action, id }, user) {
+            const BackgroundJob = require('../../models/BackgroundJob');
+            const jobs = await BackgroundJob.find({ userId: uid(user), isActive: true }).sort({ nextRunAt: 1 });
+            if (action === 'list') return ok(jobs.map(j => `${String(j._id).slice(-6)} | ${j.kind === 'notify' ? 'reminder:' : 'task:'} ${j.taskName} | next ${ist(j.nextRunAt)}${j.intervalMinutes ? ` | every ${j.intervalMinutes} min` : ''}`).join('\n') || 'No reminders or scheduled tasks.');
+            const chosen = id === 'all' ? jobs : jobs.filter(j => id && String(j._id).endsWith(id));
+            if (!chosen.length) return fail(`No job with id "${id}".`);
+            await BackgroundJob.updateMany({ _id: { $in: chosen.map(j => j._id) } }, { isActive: false });
+            return ok(`Cancelled: ${chosen.map(j => j.taskName).join(', ')}`);
+        },
+    },
+    password_generate: {
+        description: 'Make a strong random password.',
+        parameters: { length: num('Default 20'), symbols: { type: 'boolean', description: 'Include symbols, default true' } },
+        category: 'tool', riskLevel: 'low', secretResult: true,
+        async execute({ length = 20, symbols = true }) {
+            const chars = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789' + (symbols ? '!@#$%^&*()-_=+[]{}' : '');
+            const n = Math.min(Math.max(parseInt(length) || 20, 12), 128);
+            return ok(Array.from({ length: n }, () => chars[crypto.randomInt(chars.length)]).join(''));
+        },
+    },
+    hash_text: {
+        description: 'Hash a text.',
+        parameters: { text: str('Text', true), algorithm: { type: 'string', enum: ['sha256', 'sha512', 'sha1', 'md5'], description: 'Default sha256' } },
+        parallel: true, category: 'tool', riskLevel: 'low',
+        execute: async ({ text, algorithm = 'sha256' }) => ['sha256', 'sha512', 'sha1', 'md5'].includes(algorithm) ? ok(crypto.createHash(algorithm).update(text).digest('hex')) : fail('Use sha256, sha512, sha1 or md5.'),
+    },
+    base64_tool: {
+        description: 'Encode text to Base64 or decode it.',
+        parameters: { text: str('Input', true), mode: { type: 'string', enum: ['encode', 'decode'], description: 'Default encode' } },
+        parallel: true, category: 'tool', riskLevel: 'low',
+        execute: async ({ text, mode = 'encode' }) => ok(mode === 'decode' ? Buffer.from(text, 'base64').toString('utf8') : Buffer.from(text).toString('base64')),
+    },
+    timezone_now: {
+        description: 'Current date and time in a timezone.',
+        parameters: { timezone: str('IANA name, default Asia/Kolkata') },
+        parallel: true, category: 'tool', riskLevel: 'low',
+        async execute({ timezone = 'Asia/Kolkata' }) {
+            try { return ok(`${timezone}: ${new Date().toLocaleString('en-IN', { timeZone: timezone, dateStyle: 'full', timeStyle: 'long' })}`); } catch { return fail(`Unknown timezone "${timezone}".`); }
+        },
+    },
+};
+
+// ─────────── Registry ───────────
 
 class ToolRegistry {
     constructor() {
-        this.tools = toolDefinitions;
-        this.loadPlugins();
+        this.tools = {};
+        for (const [name, t] of Object.entries({ ...fileTools, ...webTools, ...systemTools, ...everydayTools })) this.tools[name] = { name, ...t };
+        this.ready = this.loadPlugins();
     }
 
+    /** Each .js file in <workspace>/plugins adds one tool. Only the user can put files there. */
     async loadPlugins() {
-        try {
-            const pluginDir = path.join(BASE_DIR, 'plugins');
-            await fs.mkdir(pluginDir, { recursive: true });
-            const files = await fs.readdir(pluginDir);
-            let loaded = 0;
-
-            for (const file of files) {
-                if (file.endsWith('.js')) {
-                    const pluginPath = path.join(pluginDir, file);
-                    try {
-                        const plugin = require(pluginPath);
-                        if (plugin && plugin.name && typeof plugin.execute === 'function') {
-                            this.registerTool(plugin.name, plugin);
-                            loaded++;
-                        }
-                    } catch (e) {
-                        console.error(`Failed to load plugin ${file}:`, e.message);
-                    }
-                }
-            }
-            if (loaded > 0) console.log(`🔌 Loaded ${loaded} custom plugins from ${pluginDir}`);
-        } catch (e) {
-            // Ignore if directory doesn't exist yet
+        const dir = path.join(WORKSPACE, 'plugins');
+        await fsp.mkdir(dir, { recursive: true });
+        for (const file of (await fsp.readdir(dir)).filter(f => f.endsWith('.js'))) {
+            try {
+                const plugin = require(path.join(dir, file));
+                if (!plugin?.name || typeof plugin.execute !== 'function') throw new Error('needs "name" and "execute"');
+                this.registerTool(plugin.name, { category: 'tool', riskLevel: 'medium', ...plugin, source: 'plugin' });
+                console.log(`Plugin loaded: ${plugin.name}`);
+            } catch (e) { console.error(`Plugin ${file}: ${e.message}`); }
         }
     }
 
-    getAllTools() {
-        return Object.values(this.tools);
+    registerTool(name, definition) { this.tools[name] = { source: 'plugin', ...definition, name }; }
+    getTool(name) { return Object.hasOwn(this.tools, name) ? this.tools[name] : null; }
+    getAllTools() { return Object.values(this.tools); }
+
+    /** The tools of the user's pack that their role allows, plus plugins and MCP tools. */
+    getToolsForUser(user) {
+        const names = new Set((TOOL_PACKS[user.activePack] || TOOL_PACKS.personal).tools);
+        return this.getAllTools().filter(t => (names.has(t.name) || t.source) && security.roleAllows(t, user));
     }
 
-    getToolsForPack(packName) {
-        const pack = TOOL_PACKS[packName];
-        if (!pack) return this.getAllTools();
-        return pack.tools
-            .map(toolName => this.tools[toolName])
-            .filter(Boolean);
-    }
-
-    getTool(name) {
-        return this.tools[name] || null;
-    }
-
-    async executeTool(name, args, user) {
+    async executeTool(name, args, user, ctx) {
         const tool = this.getTool(name);
-        if (!tool) {
-            return { success: false, result: `Tool "${name}" not found` };
-        }
-
+        if (!tool) return fail(`There is no tool "${name}".`);
+        const started = Date.now();
+        const missing = Object.entries(tool.parameters?.type === 'object' ? {} : tool.parameters || {}).filter(([k, p]) => p.required && (args[k] === undefined || args[k] === null)).map(([k]) => k);
+        if (missing.length) return fail(`${name} needs: ${missing.join(', ')}`);
         try {
-            const startTime = Date.now();
-            const result = await tool.execute(args, user);
-            result.executionTime = Date.now() - startTime;
-            return result;
-        } catch (error) {
-            return { success: false, result: `Tool execution error: ${error.message}` };
+            const r = await tool.execute(args, user, ctx);
+            return { ...r, result: typeof r?.result === 'string' ? r.result : JSON.stringify(r?.result ?? r), success: r?.success !== false, executionTime: Date.now() - started };
+        } catch (e) {
+            const reason = e.code === 'ENOENT' ? `not found: ${path.relative(WORKSPACE, e.path || '') || e.message}` : e.message.split('\n')[0];
+            return fail(reason);
         }
     }
 
-    registerTool(name, definition) {
-        this.tools[name] = definition;
+    /** Puts a file back as it was before a tool changed it. */
+    async undo({ path: full, existed, content }) {
+        const check = sandbox.validatePath(full);
+        if (!check.allowed) throw new Error(check.reason);
+        if (!existed) return fsp.rm(full, { force: true });
+        await fsp.mkdir(path.dirname(full), { recursive: true });
+        await fsp.writeFile(full, Buffer.from(content, 'base64'));
     }
 }
 
-module.exports = new ToolRegistry();
+module.exports = Object.assign(new ToolRegistry(), { calculate, parseWhen, parseDuckDuckGo, userDir, resolvePath, saveFile });

@@ -1,165 +1,71 @@
-const { SENSITIVE_PATTERNS } = require('../../config/constants');
+const crypto = require('crypto');
+const { SENSITIVE_PATTERNS, PERMISSIONS, ROLES } = require('../../config/constants');
+
+// Verhoeff checksum: tells real Aadhaar numbers from other 12-digit numbers.
+const D = [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, 2, 3, 4, 0, 6, 7, 8, 9, 5], [2, 3, 4, 0, 1, 7, 8, 9, 5, 6], [3, 4, 0, 1, 2, 8, 9, 5, 6, 7], [4, 0, 1, 2, 3, 9, 5, 6, 7, 8], [5, 9, 8, 7, 6, 0, 4, 3, 2, 1], [6, 5, 9, 8, 7, 1, 0, 4, 3, 2], [7, 6, 5, 9, 8, 2, 1, 0, 4, 3], [8, 7, 6, 5, 9, 3, 2, 1, 0, 4], [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]];
+const P = [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, 5, 7, 6, 2, 8, 3, 0, 9, 4], [5, 8, 0, 3, 7, 9, 6, 1, 4, 2], [8, 9, 1, 6, 0, 4, 3, 5, 2, 7], [9, 4, 5, 3, 1, 2, 6, 8, 7, 0], [4, 2, 8, 6, 5, 7, 3, 9, 0, 1], [2, 7, 9, 3, 8, 0, 6, 4, 1, 5], [7, 0, 4, 6, 9, 1, 3, 2, 5, 8]];
+const isAadhaar = (s) => [...s.replace(/\D/g, '')].reverse().reduce((c, n, i) => D[c][P[i % 8][+n]], 0) === 0;
+
+const LABELS = { PAN: ['PAN Card', 'high'], AADHAAR: ['Aadhaar Number', 'critical'] };
+const SECRET_KEY = /pass(word|wd|phrase)?$|secret|token|api_?key|authorization|cookie|private_?key$/i;
 
 class SecurityService {
-    /**
-     * Scan text for sensitive Indian data patterns (PAN, Aadhaar, Phone, etc.)
-     */
     scanForSensitiveData(text) {
-        const findings = [];
-
-        if (!text || typeof text !== 'string') return findings;
-
-        // PAN Card
-        const panMatches = text.match(SENSITIVE_PATTERNS.PAN);
-        if (panMatches) {
-            findings.push({
-                type: 'PAN Card',
-                typeHi: 'पैन कार्ड',
-                count: panMatches.length,
-                risk: 'high',
-                icon: '🔴',
-                message: `${panMatches.length} PAN number(s) detected`,
-                messageHi: `${panMatches.length} पैन नंबर मिला`
-            });
-        }
-
-        // Aadhaar
-        const aadhaarMatches = text.match(SENSITIVE_PATTERNS.AADHAAR);
-        if (aadhaarMatches) {
-            findings.push({
-                type: 'Aadhaar Number',
-                typeHi: 'आधार नंबर',
-                count: aadhaarMatches.length,
-                risk: 'critical',
-                icon: '🔴',
-                message: `${aadhaarMatches.length} Aadhaar number(s) detected`,
-                messageHi: `${aadhaarMatches.length} आधार नंबर मिला`
-            });
-        }
-
-        // Phone Numbers
-        const phoneMatches = text.match(SENSITIVE_PATTERNS.PHONE);
-        if (phoneMatches) {
-            findings.push({
-                type: 'Phone Number',
-                typeHi: 'फ़ोन नंबर',
-                count: phoneMatches.length,
-                risk: 'medium',
-                icon: '🟡',
-                message: `${phoneMatches.length} phone number(s) detected`,
-                messageHi: `${phoneMatches.length} फ़ोन नंबर मिला`
-            });
-        }
-
-        // Email
-        const emailMatches = text.match(SENSITIVE_PATTERNS.EMAIL);
-        if (emailMatches) {
-            findings.push({
-                type: 'Email Address',
-                typeHi: 'ईमेल',
-                count: emailMatches.length,
-                risk: 'low',
-                icon: '🟢',
-                message: `${emailMatches.length} email address(es) detected`,
-                messageHi: `${emailMatches.length} ईमेल मिला`
-            });
-        }
-
-        // IFSC Code
-        const ifscMatches = text.match(SENSITIVE_PATTERNS.IFSC);
-        if (ifscMatches) {
-            findings.push({
-                type: 'IFSC Code',
-                typeHi: 'IFSC कोड',
-                count: ifscMatches.length,
-                risk: 'high',
-                icon: '🔴',
-                message: `${ifscMatches.length} IFSC code(s) detected`,
-                messageHi: `${ifscMatches.length} IFSC कोड मिला`
-            });
-        }
-
-        return findings;
+        if (typeof text !== 'string') return [];
+        return Object.entries(LABELS).flatMap(([key, [type, risk]]) => {
+            let hits = text.match(SENSITIVE_PATTERNS[key]) || [];
+            if (key === 'AADHAAR') hits = hits.filter(isAadhaar);
+            return hits.length ? [{ type, risk, count: hits.length }] : [];
+        });
     }
 
-    /**
-     * Mask sensitive data in text
-     * Preserves UPI IDs and UPI links (phone numbers inside UPI should NOT be masked)
-     */
+    /** Masks PAN and Aadhaar numbers, leaving links, UPI IDs and code alone. */
     maskSensitiveData(text) {
         if (!text) return text;
-        let masked = text;
+        return text.split(/(```[\s\S]*?```|`[^`]*`|\b(?:https?|upi):\/\/[^\s)"'>]+|[\w.+-]+@[\w.-]+)/g).map((part, i) => i % 2 ? part : part
+            .replace(SENSITIVE_PATTERNS.PAN, m => m.slice(0, 2) + '******' + m.slice(-2))
+            .replace(SENSITIVE_PATTERNS.AADHAAR, m => isAadhaar(m) ? 'XXXX XXXX ' + m.slice(-4) : m)
+        ).join('');
+    }
 
-        // Step 1: Temporarily protect UPI links and UPI IDs from masking
-        const upiPlaceholders = [];
-        // Protect full UPI deep links: upi://pay?pa=...
-        masked = masked.replace(/upi:\/\/pay\?[^\s\n`"')]+/gi, (match) => {
-            const idx = upiPlaceholders.length;
-            upiPlaceholders.push(match);
-            return `__UPI_LINK_${idx}__`;
-        });
-        // Protect UPI IDs: something@upihandle (e.g. 9301105706@yespop)
-        masked = masked.replace(/[\w.\-+]+@[a-zA-Z]{2,}/g, (match) => {
-            // Only protect if it looks like a UPI ID (ends with known UPI handles or short handle)
-            const upiHandles = ['ybl', 'okhdfcbank', 'okicici', 'okaxis', 'oksbi', 'paytm',
-                'apl', 'yespop', 'upi', 'ibl', 'sbi', 'axisbank', 'icici', 'hdfcbank',
-                'kotak', 'pnb', 'boi', 'cnrb', 'unionbank', 'indianbank', 'federal'];
-            const handle = match.split('@')[1]?.toLowerCase();
-            if (handle && (upiHandles.includes(handle) || handle.length <= 6)) {
-                const idx = upiPlaceholders.length;
-                upiPlaceholders.push(match);
-                return `__UPI_LINK_${idx}__`;
-            }
-            return match; // Not a UPI ID, leave for email detection
-        });
-
-        // Step 2: Apply masking
-        masked = masked.replace(SENSITIVE_PATTERNS.PAN, (match) => match.substring(0, 2) + '***' + match.substring(match.length - 2));
-        masked = masked.replace(SENSITIVE_PATTERNS.AADHAAR, (match) => 'XXXX XXXX ' + match.trim().slice(-4));
-        masked = masked.replace(SENSITIVE_PATTERNS.PHONE, (match) => match.substring(0, 4) + '****' + match.substring(match.length - 2));
-
-        // Step 3: Restore protected UPI content
-        for (let i = 0; i < upiPlaceholders.length; i++) {
-            masked = masked.replace(`__UPI_LINK_${i}__`, upiPlaceholders[i]);
+    /** Copy of tool arguments that is safe to log and store. */
+    redact(value, key = '') {
+        if (SECRET_KEY.test(key) && value) return '••••••';
+        if (key === 'headers') return '••••••';
+        if (Array.isArray(value)) return value.map(v => this.redact(v));
+        if (value && typeof value === 'object') {
+            const out = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, this.redact(v, k)]));
+            if (value.ref && typeof value.text === 'string') out.text = `(${value.text.length} characters)`; // typed into a web page
+            return out;
         }
+        return typeof value === 'string' && value.length > 2000 ? value.slice(0, 2000) + '…' : value;
+    }
 
-        return masked;
+    /** Whether the user's role lets them use a tool at all. */
+    roleAllows(tool, user, key = typeof tool.permission === 'function' ? null : tool.permission) {
+        if (tool.source) key ||= 'mcpAccess'; // plugins and MCP servers can do anything, so treat them all alike
+        const role = ROLES[user?.role] || ROLES.viewer;
+        if (role.readOnly && !tool.parallel) return false;
+        return !key || role.allows.includes(key) || !!user.grants?.includes(key);
     }
 
     /**
-     * Assess risk level of a tool action
+     * Decides whether a tool call may run now.
+     * @returns {Promise<'allow'|'ask'|'deny'>}
      */
-    assessRisk(toolName, args) {
-        const highRiskTools = ['file_delete', 'send_email', 'browser_automation'];
-        const mediumRiskTools = ['file_write', 'calendar_schedule'];
-        const lowRiskTools = ['web_search', 'calculate', 'weather_info', 'summarize_text', 'note_take'];
-
-        if (highRiskTools.includes(toolName)) return 'high';
-        if (mediumRiskTools.includes(toolName)) return 'medium';
-        if (lowRiskTools.includes(toolName)) return 'low';
-        return 'medium';
+    async checkPermission(tool, args, user) {
+        const key = typeof tool.permission === 'function' ? tool.permission(args) : tool.permission;
+        if (!this.roleAllows(tool, user, key)) return 'deny';
+        const setting = key ? (user?.permissions?.[key] || PERMISSIONS[key]?.default || 'ask') : 'allow_always';
+        if (setting === 'never') return 'deny';
+        if (await tool.alwaysAsk?.(args, user)) return 'ask'; // payments and deletions: no setting skips this
+        if (setting === 'allow_always' || process.env.AUTONOMY === 'full') return 'allow';
+        return tool.harmless?.(args) ? 'allow' : 'ask';
     }
 
-    /**
-     * Check if action requires user permission
-     */
-    requiresPermission(toolName, userPermissions) {
-        const toolPermissionMap = {
-            'file_read': 'fileAccess',
-            'file_write': 'fileAccess',
-            'file_delete': 'fileAccess',
-            'send_email': 'emailAccess',
-            'browser_automation': 'browserAccess',
-            'calendar_schedule': 'calendarAccess'
-        };
-
-        const permKey = toolPermissionMap[toolName];
-        if (!permKey) return false;
-
-        const perm = userPermissions?.[permKey] || 'ask';
-        if (perm === 'allow_always') return false;
-        if (perm === 'never') return 'blocked';
-        return true;
+    timingSafeEqual(a, b) {
+        const h = (s) => crypto.createHash('sha256').update(String(s ?? '')).digest();
+        return crypto.timingSafeEqual(h(a), h(b));
     }
 }
 

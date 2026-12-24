@@ -1,54 +1,23 @@
-# 🔒 Security Policy
+# Security
 
-## Supported Versions
+## Reporting a vulnerability
 
-| Version | Supported |
-| :--- | :---: |
-| 2.x.x | ✅ Active |
-| 1.x.x | ⚠️ Critical fixes only |
-| < 1.0 | ❌ End of life |
+Please do not open a public issue. Use [private vulnerability reporting](https://github.com/mebishnusahu0595/SamarthyaBot/security/advisories/new) and describe the problem, how to reproduce it, and what it allows.
 
-## Reporting a Vulnerability
+Only the latest version gets fixes. Versions before 3.0 have known security problems, so please update.
 
-If you discover a security vulnerability in SamarthyaBot, **please do NOT open a public issue**.
+## What protects you
 
-### How to Report
+- The server listens on 127.0.0.1. Other devices need a token; only its hash is stored. Requests that come through a proxy or tunnel, or from other websites, are never treated as local.
+- Chat apps answer only accounts linked with a one-time code. WhatsApp requests must carry Meta's signature.
+- Risky tools ask first. Payments, orders and deletions on websites always ask.
+- File tools stay in the workspace, also through symbolic links. The settings folder, plugins and `HEARTBEAT.md` are closed to the AI.
+- Web tools cannot reach private network addresses.
+- Memories are encrypted with AES-256-GCM. The log hides passwords and keys.
 
-1. **Email**: Send details to the maintainer via [GitHub profile](https://github.com/mebishnusahu0595)
-2. **Private Issue**: Use GitHub's private vulnerability reporting feature on the repository
+## What it cannot do
 
-### What to Include
-
-- Description of the vulnerability
-- Steps to reproduce
-- Potential impact
-- Suggested fix (if any)
-
-### Response Timeline
-
-- **Acknowledgment**: Within 48 hours
-- **Investigation**: Within 7 days
-- **Fix Release**: Within 30 days for critical issues
-
-## Security Features
-
-SamarthyaBot is built with security as a core design principle:
-
-| Feature | Description |
-| :--- | :--- |
-| 🏠 **Local-First** | All data stays on YOUR machine — zero cloud dependency |
-| 🔐 **AES-256-CBC** | All memories and API keys encrypted at rest |
-| 🛡️ **Command Blacklists** | Dangerous commands (`rm -rf`, `mkfs`, `format`, `dd if=`) blocked |
-| 📁 **Workspace Sandbox** | File and execution operations restricted to workspace directory |
-| 🔌 **Offline Mode** | Via Ollama — 100% offline AI, zero data leakage |
-| 🚨 **Kill Switch** | `samarthya stop` — instant Emergency shutdown |
-
-## Best Practices for Users
-
-1. **Never share your `.env` file** — it contains API keys
-2. **Use a strong `MEMORY_ENCRYPTION_KEY`** — at least 32 characters
-3. **Keep `RESTRICT_TO_WORKSPACE=true`** — prevents file access outside workspace
-4. **Update regularly** — `npm update -g samarthya-bot`
-5. **Use Ollama for sensitive work** — fully offline, no data leaves your machine
-
-Thank you for helping keep SamarthyaBot secure! 🙏
+- **An approved command runs with your rights.** The filter for commands catches obvious damage. It is not a jail. Use Docker or a separate user account if you need one.
+- **Prompt injection is not solved** by any AI agent. Text on a web page can still try to mislead the model. Do not set terminal or email to "always" if the bot reads pages you do not trust.
+- API keys are kept as plain text in `~/.samarthya/.env`, readable only by your user account.
+- Everyone who can use the computer the bot runs on is its owner, unless `REQUIRE_LOGIN=true`.

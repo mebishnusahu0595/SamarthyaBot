@@ -1,0 +1,48 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [20, 24]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm audit --omit=dev --audit-level=high
+  dashboard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: npm run build
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - run: docker compose up -d --build
+      - name: The bot is healthy, needs a token, and can start its browser
+        run: |
+          for i in $(seq 60); do curl -fs localhost:5000/ >/dev/null && break; sleep 1; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:5000/api/auth/profile)" = 401
+          TOKEN=$(docker compose exec -T bot samarthya config get ACCESS_TOKEN)
+          curl -fs -H "Authorization: Bearer $TOKEN" localhost:5000/api/platform/status
+          docker compose exec -T bot node -e "require('./backend/config/env');const b=require('./backend/services/browser/browserService');b.open('ci','https://example.com').then(t=>{console.log(t);process.exit(/Example Domain/.test(t)?0:1)},e=>{console.error(e);process.exit(1)})"
+      - if: failure()
+        run: docker compose logs
