@@ -167,4 +167,4 @@ Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). If
 
 ## License
 
-See [LICENSE](LICENSE). Made in India by [Bishnu Prasad Sahu](https://github.com/mebishnusahu0595).
+[Apache License 2.0](LICENSE). Made in India by [Bishnu Prasad Sahu](https://github.com/mebishnusahu0595).

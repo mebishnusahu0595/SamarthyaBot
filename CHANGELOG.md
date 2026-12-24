@@ -2,9 +2,15 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows [Semantic Versioning](https://semver.org/).
 
+## [3.0.1] - 2026-12-24
+
+### Changed
+- The license in `package.json` is now Apache-2.0, the same as in the LICENSE file
+- `screenshot-desktop` is fixed at 1.15.8. Some sites still show a [withdrawn malware report](https://github.com/advisories/GHSA-q2mc-9hgr-vmx2) for 1.16.0, which was a false alarm
+
 ## [3.0.0] - 2026-12-24
 
-The agent, the server and the dashboard were rewritten. Most features of 2.x depended on retired AI models or were not finished; everything listed in the README now works and is tested.
+The agent, the server and the dashboard were rewritten. Most features of 2.x depended on retired AI models or were not finished. The chat apps are tested against simulated servers so far; please report problems with real accounts.
 
 ### Added
 - WhatsApp Business (Cloud API) and Slack (Socket Mode), next to Telegram and Discord, with permission buttons, files, pictures and voice notes

@@ -1,6 +1,6 @@
 {
     "name": "samarthya-bot",
-    "version": "3.0.0",
+    "version": "3.0.1",
     "description": "Self-hosted AI agent that does real work on your computer: browser automation, files, shell, email, scheduled tasks and answers from your own documents. Use it from a web dashboard, Telegram, Discord, Slack or WhatsApp, with Gemini, Claude, GPT, Groq, DeepSeek, Mistral, Qwen or offline with Ollama. Hindi, Hinglish and English.",
     "main": "backend/server.js",
     "bin": {
@@ -31,7 +31,7 @@
         "nodemailer": "^11.1.0",
         "playwright-core": "^1.66.1",
         "qrcode-generator": "^2.0.4",
-        "screenshot-desktop": "^1.15.8",
+        "screenshot-desktop": "1.15.8",
         "socket.io": "^4.8.4",
         "ssh2": "^2.0.0",
         "unpdf": "~1.6.2",
@@ -77,7 +77,7 @@
         "name": "Bishnu Prasad Sahu",
         "url": "https://github.com/mebishnusahu0595"
     },
-    "license": "MIT",
+    "license": "Apache-2.0",
     "homepage": "https://github.com/mebishnusahu0595/SamarthyaBot#readme",
     "bugs": {
         "url": "https://github.com/mebishnusahu0595/SamarthyaBot/issues"
